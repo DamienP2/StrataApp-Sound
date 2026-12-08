@@ -104,7 +104,7 @@ function Main({ me }: { me: Me }) {
   // La régie : celle choisie, sinon la première du poste, sinon la première.
   const roomInfo = me.rooms.find((r) => r.name === roomName) ?? me.rooms.find((r) => r.mine) ?? me.rooms[0];
   const room = rooms.find((r) => r.room === roomInfo?.name);
-  const air = !!roomInfo?.air;
+  const air = !!roomInfo?.air && !!room;
   const byId = useMemo(() => new Map(sounds.map((s) => [s.id, s])), [sounds]);
   const canEdit = me.rights.edit;
   const decks = room?.decks ?? [];
