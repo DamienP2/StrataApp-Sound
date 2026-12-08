@@ -1,0 +1,38 @@
+id = "sound"
+name = "Strata Sound"
+version = "0.1.0"
+icon = "audio-lines"
+port = 8106
+access = "/strata/access"
+settings = "/strata/settings"
+
+[requires]
+core = ">=0.5.104, <1"
+
+[run]
+command = "bin/strata-sound"
+
+[outputs]
+name = "Sorties"
+
+[[storage]]
+id = "sounds"
+name = "Sons"
+description = "Les fichiers de la bibliothèque, en 48 kHz."
+local = true
+
+[[rights]]
+id = "sound.access"
+group = "Sound"
+name = "Accès"
+default = true
+
+[[rights]]
+id = "sound.play"
+group = "Sound"
+name = "Lancer les cartouches"
+
+[[rights]]
+id = "sound.edit"
+group = "Sound"
+name = "Modifier les pages et la bibliothèque"

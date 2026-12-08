@@ -1,0 +1,336 @@
+//! La bibliothèque : les fichiers son importés, transcodés par ffmpeg en WAV stéréo 48 kHz
+//! (float 32 bits), dans le dossier que donne le Core (`STRATA_STORAGE_SOUNDS`). Leur liste et
+//! leurs crêtes (la forme d'onde) sont dans `sounds.json`.
+use serde::{Deserialize, Serialize};
+use std::{
+    io::{Read, Seek, SeekFrom, Write},
+    os::unix::fs::FileExt,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::{Arc, Mutex},
+};
+
+use crate::mixer::{Pcm, CH, RATE};
+
+/// Le nombre de crêtes gardées par son.
+pub const PEAKS: usize = 240;
+/// L'en-tête des WAV écrits ici : RIFF, fmt (18 octets), fact, data.
+const HEADER: u64 = 58;
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Sound {
+    pub id: String,
+    pub name: String,
+    pub file: String,
+    pub dur_ms: u64,
+    pub frames: u64,
+    pub size: u64,
+    pub created: u64,
+    /// Les crêtes (0 à 255), `PEAKS` en tout.
+    pub peaks: Vec<u8>,
+}
+
+/// L'en-tête d'un WAV stéréo 48 kHz en float 32 bits de `frames` images.
+pub fn wav_header(frames: u64) -> Vec<u8> {
+    let data = (frames * CH as u64 * 4) as u32;
+    let mut h = Vec::with_capacity(HEADER as usize);
+    h.extend(b"RIFF");
+    h.extend((HEADER as u32 - 8 + data).to_le_bytes());
+    h.extend(b"WAVEfmt ");
+    h.extend(18u32.to_le_bytes());
+    h.extend(3u16.to_le_bytes());
+    h.extend((CH as u16).to_le_bytes());
+    h.extend((RATE as u32).to_le_bytes());
+    h.extend((RATE as u32 * CH as u32 * 4).to_le_bytes());
+    h.extend((CH as u16 * 4).to_le_bytes());
+    h.extend(32u16.to_le_bytes());
+    h.extend(0u16.to_le_bytes());
+    h.extend(b"fact");
+    h.extend(4u32.to_le_bytes());
+    h.extend((frames as u32).to_le_bytes());
+    h.extend(b"data");
+    h.extend(data.to_le_bytes());
+    h
+}
+
+/// Les crêtes d'un son ramenées à `PEAKS` valeurs.
+pub fn reduce(coarse: &[f32]) -> Vec<u8> {
+    if coarse.is_empty() {
+        return vec![0; PEAKS];
+    }
+    let n = coarse.len();
+    (0..PEAKS)
+        .map(|i| {
+            let a = i * n / PEAKS;
+            let b = ((i + 1) * n / PEAKS).max(a + 1).min(n);
+            let p = coarse[a..b].iter().fold(0f32, |m, x| m.max(*x));
+            (p.clamp(0.0, 1.0) * 255.0).round() as u8
+        })
+        .collect()
+}
+
+/// Un son lu sur le disque, là où il faut (sans curseur partagé).
+pub struct FilePcm {
+    file: std::fs::File,
+    frames: u64,
+}
+
+impl FilePcm {
+    pub fn open(path: &Path) -> Result<FilePcm, String> {
+        let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+        // Lu au plus tôt (le début d'une cartouche part tout de suite).
+        // SAFETY: un appel sur un descripteur ouvert, sans mémoire passée.
+        unsafe {
+            libc::posix_fadvise(
+                std::os::fd::AsRawFd::as_raw_fd(&file),
+                0,
+                0,
+                libc::POSIX_FADV_WILLNEED,
+            );
+        }
+        Ok(FilePcm {
+            file,
+            frames: len.saturating_sub(HEADER) / (CH as u64 * 4),
+        })
+    }
+}
+
+impl Pcm for FilePcm {
+    fn read(&self, at: u64, out: &mut [f32]) -> usize {
+        let want = (out.len() / CH).min(self.frames.saturating_sub(at) as usize);
+        let mut buf = vec![0u8; want * CH * 4];
+        let mut got = 0;
+        while got < buf.len() {
+            match self
+                .file
+                .read_at(&mut buf[got..], HEADER + at * CH as u64 * 4 + got as u64)
+            {
+                Ok(0) | Err(_) => break,
+                Ok(n) => got += n,
+            }
+        }
+        for (o, b) in out.iter_mut().zip(buf[..got].as_chunks::<4>().0) {
+            *o = f32::from_le_bytes(*b);
+        }
+        got / (CH * 4)
+    }
+
+    fn frames(&self) -> u64 {
+        self.frames
+    }
+}
+
+pub struct Library {
+    pub dir: PathBuf,
+    meta: PathBuf,
+    list: Mutex<Vec<Sound>>,
+}
+
+fn ffmpeg() -> PathBuf {
+    std::env::var_os("STRATA_FFMPEG")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| "ffmpeg".into())
+}
+
+pub fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+impl Library {
+    pub fn open(dir: PathBuf, data: &Path) -> Library {
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            tracing::error!("ERROR cannot create {}: {e}", dir.display());
+        }
+        let meta = data.join("sounds.json");
+        let list: Vec<Sound> = std::fs::read_to_string(&meta)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        Library {
+            dir,
+            meta,
+            list: Mutex::new(list),
+        }
+    }
+
+    pub fn list(&self) -> Vec<Sound> {
+        self.list.lock().unwrap().clone()
+    }
+
+    pub fn get(&self, id: &str) -> Option<Sound> {
+        self.list
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|s| s.id == id)
+            .cloned()
+    }
+
+    fn save(&self, l: &[Sound]) -> Result<(), String> {
+        let tmp = self.meta.with_extension("json.tmp");
+        std::fs::write(&tmp, serde_json::to_vec(l).unwrap_or_default())
+            .and_then(|_| std::fs::rename(&tmp, &self.meta))
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn path(&self, s: &Sound) -> PathBuf {
+        self.dir.join(&s.file)
+    }
+
+    /// Le son d'un fichier, prêt à jouer.
+    pub fn pcm(&self, id: &str) -> Result<Arc<FilePcm>, String> {
+        let s = self.get(id).ok_or("no such sound")?;
+        FilePcm::open(&self.path(&s)).map(Arc::new)
+    }
+
+    pub fn rename(&self, id: &str, name: &str) -> Result<Sound, String> {
+        let mut l = self.list.lock().unwrap();
+        let s = l.iter_mut().find(|s| s.id == id).ok_or("no such sound")?;
+        let name = name.trim();
+        if !name.is_empty() {
+            s.name = name.chars().take(80).collect();
+        }
+        let out = s.clone();
+        self.save(&l)?;
+        Ok(out)
+    }
+
+    pub fn delete(&self, id: &str) -> Result<(), String> {
+        let mut l = self.list.lock().unwrap();
+        let k = l.iter().position(|s| s.id == id).ok_or("no such sound")?;
+        let s = l.remove(k);
+        self.save(&l)?;
+        let _ = std::fs::remove_file(self.dir.join(&s.file));
+        Ok(())
+    }
+
+    /// Importe un fichier (n'importe quel son que lit ffmpeg) : transcodé en WAV stéréo 48 kHz,
+    /// ses crêtes mesurées au passage.
+    pub fn import(&self, src: &Path, id: &str, name: &str) -> Result<Sound, String> {
+        let file = format!("{id}.wav");
+        let path = self.dir.join(&file);
+        let mut child = Command::new(ffmpeg())
+            .env("STRATA_TASK", "Sound · import")
+            .args(["-hide_banner", "-nostdin", "-nostats"])
+            .args(["-loglevel", "error", "-i"])
+            .arg(src)
+            .args(["-vn", "-map", "0:a:0", "-ac", "2", "-ar", "48000"])
+            .args(["-f", "f32le", "pipe:1"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("cannot start ffmpeg: {e}"))?;
+        let mut err = child.stderr.take();
+        let errors = std::thread::spawn(move || {
+            let mut s = String::new();
+            if let Some(e) = err.as_mut() {
+                let _ = e.read_to_string(&mut s);
+            }
+            s
+        });
+        let res = (|| -> Result<(u64, Vec<f32>), String> {
+            let out = std::fs::File::create(&path).map_err(|e| e.to_string())?;
+            let mut w = std::io::BufWriter::new(out);
+            w.write_all(&wav_header(0)).map_err(|e| e.to_string())?;
+            let mut stdout = child.stdout.take().ok_or("no ffmpeg output")?;
+            let mut buf = vec![0u8; 1 << 16];
+            let mut rest: Vec<u8> = Vec::new();
+            let (mut frames, mut peak, mut n) = (0u64, 0f32, 0u64);
+            let mut coarse = Vec::new();
+            let bucket = RATE / 10;
+            loop {
+                let k = stdout.read(&mut buf).map_err(|e| e.to_string())?;
+                if k == 0 {
+                    break;
+                }
+                rest.extend_from_slice(&buf[..k]);
+                let whole = rest.len() / (CH * 4) * (CH * 4);
+                w.write_all(&rest[..whole]).map_err(|e| e.to_string())?;
+                for f in rest[..whole].as_chunks::<{ CH * 4 }>().0 {
+                    for c in f.as_chunks::<4>().0 {
+                        peak = peak.max(f32::from_le_bytes(*c).abs());
+                    }
+                    n += 1;
+                    if n == bucket {
+                        coarse.push(peak);
+                        (peak, n) = (0.0, 0);
+                    }
+                }
+                frames += (whole / (CH * 4)) as u64;
+                rest.drain(..whole);
+            }
+            if n > 0 {
+                coarse.push(peak);
+            }
+            let mut out = w.into_inner().map_err(|e| e.to_string())?;
+            out.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
+            out.write_all(&wav_header(frames))
+                .map_err(|e| e.to_string())?;
+            Ok((frames, coarse))
+        })();
+        let ok = child.wait().map(|s| s.success()).unwrap_or(false);
+        let detail = errors.join().unwrap_or_default();
+        let fail = |m: String| {
+            let _ = std::fs::remove_file(&path);
+            Err(m)
+        };
+        let (frames, coarse) = match res {
+            Ok(v) => v,
+            Err(e) => return fail(e),
+        };
+        if !ok || frames == 0 {
+            let d = detail.lines().last().unwrap_or("").trim().to_string();
+            return fail(format!("this is not a sound file {d}").trim().to_string());
+        }
+        let s = Sound {
+            id: id.to_string(),
+            name: name.trim().chars().take(80).collect(),
+            file,
+            dur_ms: frames * 1000 / RATE,
+            frames,
+            size: HEADER + frames * CH as u64 * 4,
+            created: now_ms(),
+            peaks: reduce(&coarse),
+        };
+        let mut l = self.list.lock().unwrap();
+        l.push(s.clone());
+        self.save(&l)?;
+        Ok(s)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wav_and_peaks() {
+        let dir = std::env::temp_dir().join(format!("strata-sound-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.wav");
+        let mut data = wav_header(3);
+        assert_eq!(data.len() as u64, HEADER);
+        for v in [0.5f32, -0.5, 0.25, -0.25, 1.0, -1.0] {
+            data.extend(v.to_le_bytes());
+        }
+        std::fs::write(&path, &data).unwrap();
+        let p = FilePcm::open(&path).unwrap();
+        assert_eq!(p.frames(), 3);
+        let mut out = vec![0.0; 8];
+        assert_eq!(p.read(1, &mut out), 2);
+        assert_eq!(&out[..4], &[0.25, -0.25, 1.0, -1.0]);
+        assert_eq!(out[4], 0.0);
+        let _ = std::fs::remove_dir_all(&dir);
+        let r = reduce(&[0.0, 1.0, 0.5]);
+        assert_eq!(r.len(), PEAKS);
+        assert_eq!((r[0], r[PEAKS / 2], r[PEAKS - 1]), (0, 255, 128));
+        assert_eq!(reduce(&[]), vec![0; PEAKS]);
+    }
+}
