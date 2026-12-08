@@ -1,7 +1,7 @@
 [package]
 name = "strata-sound"
 description = "Strata Sound : le cartouchier audio des régies des serveurs Strata."
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
 license = "UNLICENSED"
 rust-version = "1.88"

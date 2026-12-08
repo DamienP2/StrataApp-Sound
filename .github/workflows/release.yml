@@ -50,7 +50,7 @@ jobs:
           NAME="sound-$VERSION-linux-x86_64"
           mkdir -p "build/$NAME/bin" dist
           cp target/release/strata-sound "build/$NAME/bin/"
-          cp strata-app.toml README.md "build/$NAME/"
+          cp strata-app.toml logo.svg README.md "build/$NAME/"
           "build/$NAME/bin/strata-sound" --version
           tar -C build -czf "dist/$NAME.tar.gz" "$NAME"
 
