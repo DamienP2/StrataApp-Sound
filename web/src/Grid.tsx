@@ -41,6 +41,7 @@ export function Grid({ page, sounds, decks, cued, edit, canEdit, onPlay, onOpen 
   const dropOk = (e: DragEvent) => canEdit && (e.dataTransfer.types.includes(SOUND_TYPE) || e.dataTransfer.types.includes('Files') || (edit && e.dataTransfer.types.includes(SLOT_TYPE)));
   const drop = async (e: DragEvent, slot: number) => {
     e.preventDefault();
+    e.stopPropagation();
     setOver(null);
     if (!canEdit) return;
     const id = e.dataTransfer.getData(SOUND_TYPE);
@@ -51,8 +52,15 @@ export function Grid({ page, sounds, decks, cued, edit, canEdit, onPlay, onOpen 
     } else if (from !== '') {
       if (Number(from) !== slot) await call('POST', `/api/pages/${page.id}/swap`, { a: Number(from), b: slot });
     } else {
-      const [s] = await sendFiles(soundFiles(e.dataTransfer.files));
-      if (s) await putSound(page, slot, s, new Map([...sounds, [s.id, s]]));
+      const got = await sendFiles(soundFiles(e.dataTransfer.files));
+      const all = new Map([...sounds, ...got.map((s) => [s.id, s] as const)]);
+      // Le premier sur cette case, les suivants sur les cases vides d'après.
+      const free = Array.from({ length: n }, (_, i) => i).filter((i) => i > slot && !page.carts.some((c) => c.slot === i));
+      for (const [i, s] of got.entries()) {
+        const at = i === 0 ? slot : free[i - 1];
+        if (at === undefined) break;
+        await putSound(page, at, s, all);
+      }
     }
   };
   const menu = (e: MouseEvent, c: Cart) => {

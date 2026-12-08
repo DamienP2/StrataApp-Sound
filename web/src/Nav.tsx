@@ -111,11 +111,7 @@ export function LibraryNav({ sounds, canEdit }: { sounds: Sound[]; canEdit: bool
         setOver(true);
       }}
       onDragLeave={(e) => !e.currentTarget.contains(e.relatedTarget as Node) && setOver(false)}
-      onDrop={(e) => {
-        e.preventDefault();
-        setOver(false);
-        if (canEdit) void sendFiles(soundFiles(e.dataTransfer.files));
-      }}
+      onDrop={() => setOver(false)}
       style={over ? { background: 'var(--panel-2)' } : undefined}
     >
       <div className="sec">

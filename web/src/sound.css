@@ -163,3 +163,8 @@ body { background: var(--bg); color: var(--text); font: 13px/1.4 var(--font); -w
   .body { grid-template-columns: 200px minmax(0, 1fr) 300px; }
 }
 .st-modal.wide:has(.cd) { width: min(720px, 100%); }
+
+/* Des fichiers glissés sur la page. */
+.drop-veil{position:fixed;left:50%;top:58px;transform:translateX(-50%);z-index:50;padding:8px 16px;border-radius:999px;background:var(--panel-3);border:1px solid var(--line-2);color:var(--text);font-weight:600;pointer-events:none;box-shadow:0 8px 24px rgba(0,0,0,.4)}
+.pickf{display:flex;gap:8px;align-items:center}
+.pickf > :first-child{flex:1;min-width:0}

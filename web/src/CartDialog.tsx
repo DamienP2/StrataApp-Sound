@@ -5,6 +5,7 @@ import { Dropdown, Modal, confirmDialog } from '@strata/ui';
 import { api, call, report } from './api';
 import { Play, Stop } from './icons';
 import { COLORS, keyName, mmssd } from './util';
+import { sendFiles, soundFiles } from './uploads';
 import { Wave } from './Wave';
 import type { Cart, End, Page, Sound } from './types';
 
@@ -14,7 +15,23 @@ export function CartDialog({ page, slot, sounds, onClose }: { page: Page; slot: 
     was ?? { id: '', slot, name: '', sound: '', color: Object.keys(COLORS)[slot % 8], key: 'auto', startMs: 0, endMs: null, fadeInMs: 0, fadeOutMs: 0, levelDb: 0, end: 'stop' },
   );
   const set = (v: Partial<Cart>) => setC((x) => ({ ...x, ...v }));
-  const s = sounds.find((x) => x.id === c.sound);
+  // Un son importé ici : pris tout de suite, avant que la liste ne l'apporte.
+  const [mine, setMine] = useState<Sound[]>([]);
+  const all = [...sounds, ...mine.filter((m) => !sounds.some((x) => x.id === m.id))];
+  const s = all.find((x) => x.id === c.sound);
+  const pick = useRef<HTMLInputElement>(null);
+  const [busy, setBusy] = useState(false);
+  const take = async (l: FileList | null | undefined) => {
+    const f = soundFiles(l).slice(0, 1);
+    if (!f.length) return;
+    setBusy(true);
+    const [got] = await sendFiles(f);
+    setBusy(false);
+    if (!got) return;
+    stop();
+    setMine((m) => [...m, got]);
+    set({ sound: got.id, startMs: 0, endMs: null, name: c.name === s?.name ? '' : c.name });
+  };
   const file = s?.durMs ?? 0;
   const start = Math.min(c.startMs, file);
   const end = Math.max(start, Math.min(c.endMs ?? file, file));
@@ -123,7 +140,16 @@ export function CartDialog({ page, slot, sounds, onClose }: { page: Page; slot: 
         </div>
       }
     >
-      <div className="cd">
+      <div
+        className="cd"
+        onDragOver={(e) => e.dataTransfer.types.includes('Files') && e.preventDefault()}
+        onDrop={(e) => {
+          if (!e.dataTransfer.types.includes('Files')) return;
+          e.preventDefault();
+          e.stopPropagation();
+          void take(e.dataTransfer.files);
+        }}
+      >
         <div className="row">
           <label>
             Nom
@@ -131,15 +157,21 @@ export function CartDialog({ page, slot, sounds, onClose }: { page: Page; slot: 
           </label>
           <label>
             Fichier
+            <span className="pickf">
             <Dropdown
               value={c.sound}
-              placeholder="Choisir"
-              options={[...sounds].sort((a, b) => a.name.localeCompare(b.name, 'fr')).map((x) => ({ value: x.id, label: x.name, note: mmssd(x.durMs) }))}
+              placeholder={busy ? 'Import…' : 'Choisir'}
+              options={[...all].sort((a, b) => a.name.localeCompare(b.name, 'fr')).map((x) => ({ value: x.id, label: x.name, note: mmssd(x.durMs) }))}
               onChange={(v) => {
                 stop();
                 set({ sound: v, startMs: 0, endMs: null, name: c.name === s?.name ? '' : c.name });
               }}
             />
+            <button type="button" className="btn" disabled={busy} onClick={() => pick.current?.click()}>
+              Importer
+            </button>
+            <input ref={pick} type="file" hidden accept="audio/*,.wav,.mp3,.aac,.m4a,.flac,.ogg,.opus,.aif,.aiff,.mp2" onChange={(e) => { void take(e.target.files); e.target.value = ''; }} />
+            </span>
           </label>
         </div>
         <div className="ed" ref={ed}>

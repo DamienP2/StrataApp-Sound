@@ -9,6 +9,7 @@ import { Grid } from './Grid';
 import { Chevron, Grid as GridIcon, Monitor, Music, Pencil } from './icons';
 import { connect, useLive } from './live';
 import { LibraryNav, PagesNav } from './Nav';
+import { sendFiles, soundFiles } from './uploads';
 import { Side } from './Side';
 import { keyName } from './util';
 import type { Dest, Me } from './types';
@@ -144,6 +145,33 @@ function Main({ me }: { me: Me }) {
       me.rooms.map((r) => ({ label: r.name, onClick: () => pickRoom(r.name) })),
     );
   };
+  // Des fichiers glissés sur la page : un voile, puis la bibliothèque (une cartouche les prend elle-même).
+  const [drag, setDrag] = useState(false);
+  useEffect(() => {
+    if (!canEdit) return;
+    let depth = 0;
+    const files = (e: DragEvent) => !!e.dataTransfer?.types.includes('Files');
+    const enter = (e: DragEvent) => files(e) && ++depth && setDrag(true);
+    const leave = (e: DragEvent) => files(e) && --depth <= 0 && ((depth = 0), setDrag(false));
+    const over = (e: DragEvent) => files(e) && e.preventDefault();
+    const drop = (e: DragEvent) => {
+      depth = 0;
+      setDrag(false);
+      if (!files(e)) return;
+      e.preventDefault();
+      void sendFiles(soundFiles(e.dataTransfer?.files));
+    };
+    addEventListener('dragenter', enter);
+    addEventListener('dragleave', leave);
+    addEventListener('dragover', over);
+    addEventListener('drop', drop);
+    return () => {
+      removeEventListener('dragenter', enter);
+      removeEventListener('dragleave', leave);
+      removeEventListener('dragover', over);
+      removeEventListener('drop', drop);
+    };
+  }, [canEdit]);
   const playing = page ? new Set(decks.filter((d) => d.page === page.id).map((d) => d.cart)).size : 0;
 
   return (
@@ -210,6 +238,7 @@ function Main({ me }: { me: Me }) {
         </main>
         <Side room={room} air={air} sounds={byId} dests={dests} />
       </div>
+      {drag && <div className="drop-veil">Déposer pour importer</div>}
       {open !== null && page && <CartDialog key={`${page.id}/${open}`} page={page} slot={open} sounds={sounds} onClose={() => setOpen(null)} />}
     </div>
   );
