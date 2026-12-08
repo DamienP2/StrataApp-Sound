@@ -1,4 +1,5 @@
 // Les fichiers en cours d'envoi (montrés dans la bibliothèque, le temps du transcodage).
+import { toast } from '@strata/ui';
 import { create } from 'zustand';
 import { report, upload } from './api';
 import type { Sound } from './types';
@@ -6,11 +7,14 @@ import type { Sound } from './types';
 export const useUploads = create<{ names: { key: number; name: string }[] }>(() => ({ names: [] }));
 
 let n = 0;
-const AUDIO = /\.(wav|wave|mp3|aac|m4a|mp4|flac|ogg|oga|opus|aif|aiff|mp2|wma|ac3|caf|mov|mxf)$/i;
+const AUDIO = /\.(wav|wave|mp3|aac|m4a|flac|ogg|oga|opus|aif|aiff|mp2|wma|ac3|caf)$/i;
 
-/** Les fichiers son d'un glisser-déposer (ou d'un choix). */
+/** Les fichiers son d'un glisser-déposer (ou d'un choix) : seulement du son (pas de vidéo). */
 export function soundFiles(l: FileList | File[] | null | undefined): File[] {
-  return Array.from(l ?? []).filter((f) => f.type.startsWith('audio/') || f.type.startsWith('video/') || AUDIO.test(f.name));
+  const all = Array.from(l ?? []);
+  const ok = all.filter((f) => !f.type.startsWith('video/') && (f.type.startsWith('audio/') || AUDIO.test(f.name)));
+  if (ok.length < all.length) toast(all.length - ok.length > 1 ? `${all.length - ok.length} fichiers ignorés : seulement du son` : `« ${all.find((f) => !ok.includes(f))?.name} » ignoré : seulement du son`, 'error');
+  return ok;
 }
 
 /** Envoie des fichiers, un à la fois ; rend les sons importés. */

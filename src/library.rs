@@ -135,6 +135,31 @@ fn ffmpeg() -> PathBuf {
         .unwrap_or_else(|| "ffmpeg".into())
 }
 
+/// Le fichier a-t-il une image (une vidéo) ? Une pochette (« attached pic ») n'en est pas une.
+fn has_picture(src: &Path) -> bool {
+    let Ok(out) = Command::new(ffmpeg())
+        .env("STRATA_TASK", "Sound · import")
+        .args(["-hide_banner", "-nostdin", "-i"])
+        .arg(src)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .output()
+    else {
+        return false;
+    };
+    pictures(&String::from_utf8_lossy(&out.stderr))
+}
+
+/// Ce que ffmpeg dit d'un fichier : une piste vidéo qui n'est pas une pochette.
+fn pictures(info: &str) -> bool {
+    info.lines().any(|l| {
+        l.trim_start().starts_with("Stream #")
+            && l.contains(": Video:")
+            && !l.contains("(attached pic)")
+    })
+}
+
 pub fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -213,6 +238,9 @@ impl Library {
     /// Importe un fichier (n'importe quel son que lit ffmpeg) : transcodé en WAV stéréo 48 kHz,
     /// ses crêtes mesurées au passage.
     pub fn import(&self, src: &Path, id: &str, name: &str) -> Result<Sound, String> {
+        if has_picture(src) {
+            return Err("only sound files".into());
+        }
         let file = format!("{id}.wav");
         let path = self.dir.join(&file);
         let mut child = Command::new(ffmpeg())
@@ -309,6 +337,14 @@ impl Library {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_film_is_not_a_sound() {
+        let mp3 = "  Stream #0:0: Audio: mp3, 44100 Hz, stereo, fltp, 320 kb/s\n  Stream #0:1: Video: mjpeg (Baseline), yuvj420p, 500x500, 90k tbr (attached pic)\n";
+        assert!(!pictures(mp3));
+        let mp4 = "  Stream #0:0[0x1](und): Video: h264 (High), yuv420p, 1920x1080, 25 fps\n  Stream #0:1[0x2](und): Audio: aac (LC), 48000 Hz, stereo\n";
+        assert!(pictures(mp4));
+    }
 
     #[test]
     fn wav_and_peaks() {
