@@ -38,6 +38,7 @@ const FR: Record<string, string> = {
   'no such sound': 'Son introuvable',
   'no such page': 'Page introuvable',
   'no such cart': 'Cartouche introuvable',
+  'the sound storage is full': 'Stockage plein',
 };
 
 /** Une erreur dite à la personne, en français. */

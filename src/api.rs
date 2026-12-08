@@ -394,6 +394,24 @@ async fn upload(
     let res = blocking(move || s2.lib.import(&t2, &id, &name)).await?;
     let _ = tokio::fs::remove_file(&tmp).await;
     let snd = res.map_err(|e| bad(StatusCode::UNSUPPORTED_MEDIA_TYPE, e))?;
+    // La limite que donne le Core au dossier des sons : un son de trop n'est pas gardé.
+    let s2 = s.clone();
+    let limit = blocking(move || {
+        s2.core
+            .runtime()
+            .ok()
+            .and_then(|v| v["storage"]["sounds"]["limit"].as_u64())
+    })
+    .await?
+    .unwrap_or(0);
+    let used: u64 = s.lib.list().iter().map(|x| x.size).sum();
+    if limit > 0 && used > limit {
+        let _ = s.lib.delete(&snd.id);
+        return Err(bad(
+            StatusCode::INSUFFICIENT_STORAGE,
+            "the sound storage is full",
+        ));
+    }
     tracing::info!("{} imported by {}", snd.name, me.name);
     s.touch();
     Ok(Json(json!(snd)))

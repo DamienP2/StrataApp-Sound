@@ -146,6 +146,11 @@ impl App {
         m.clone()
     }
 
+    /// MXL s'il est déjà ouvert (sans rien demander au Core : le fil d'une régie n'attend pas).
+    pub fn mxl_now(&self) -> Option<Arc<Mxl>> {
+        self.mxl.lock().unwrap().clone()
+    }
+
     pub fn settings(&self) -> Settings {
         self.settings.read().unwrap().clone()
     }
@@ -452,6 +457,14 @@ async fn main() {
     {
         let a = app.clone();
         std::thread::spawn(move || dests::Dests::run(a));
+        // MXL ouvert dès qu'une régie a une sortie (ici : le Core peut tarder à répondre).
+        let a = app.clone();
+        std::thread::spawn(move || loop {
+            if !a.outputs().is_empty() {
+                a.mxl();
+            }
+            std::thread::sleep(std::time::Duration::from_secs(2));
+        });
     }
     let router = Router::new()
         .route("/strata/access", get(access))

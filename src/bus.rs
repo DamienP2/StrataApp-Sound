@@ -186,7 +186,7 @@ impl Engine {
         {
             return self.status.lock().unwrap().error.clone();
         }
-        let Some(mxl) = self.app.mxl() else {
+        let Some(mxl) = self.app.mxl_now() else {
             self.tried = Some(Instant::now());
             return Some("MXL is not available".into());
         };
