@@ -1,18 +1,22 @@
-// La coquille de Sound : la barre du haut (Cartouchier / Bibliothèque, la régie, l'heure, la
-// liaison, l'utilisateur), les pages ou la bibliothèque à gauche, la grille au centre, la lecture
-// et la sortie de la régie à droite. Chaque touche lance sa cartouche de la page montrée.
-import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
-import { StatusPill, TopBar, UserMenu, openContextMenu, setTheme, toast, useLang, type ThemePref } from '@strata/ui';
+// La coquille de Sound : la barre du haut (Cartouchier / Bibliothèque / Journal, le poste,
+// l'écoute au casque, l'heure, la liaison, l'utilisateur), les pages ou la bibliothèque à gauche,
+// la grille au centre, la lecture et la sortie de la régie à droite. La régie est celle du poste
+// de travail (déclaré dans le Core) ; hors poste, on prépare : rien ne part à l'antenne. Chaque
+// touche lance sa cartouche de la page montrée.
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { StatusPill, TopBar, UserMenu, setTheme, toast, useLang, type ThemePref } from '@strata/ui';
 import { api, call, report } from './api';
 import { CartDialog } from './CartDialog';
 import { Grid } from './Grid';
-import { Chevron, Grid as GridIcon, Monitor, Music, Pencil } from './icons';
+import { Grid as GridIcon, Headphones, Lock, Log, Monitor, Music, Pencil } from './icons';
+import { Journal } from './Journal';
 import { connect, useLive } from './live';
 import { LibraryNav, PagesNav } from './Nav';
+import { setPhonesVolume, stopPhones, usePhones } from './phones';
 import { sendFiles, soundFiles } from './uploads';
 import { Side } from './Side';
 import { keyName } from './util';
-import type { Dest, Me } from './types';
+import type { Me } from './types';
 
 const LAYOUTS = [
   ['6x4', '6 × 4'],
@@ -55,6 +59,21 @@ function Clock({ me }: { me: Me }) {
   return <span className="clk">{fmt.format(new Date(now + offset))}</span>;
 }
 
+/** L'écoute au casque : la cartouche écoutée, le volume, CLEAR SOLO. */
+function SoloBar() {
+  const { name, vol, cart } = usePhones();
+  return (
+    <div className="solo">
+      <Headphones />
+      <b>{cart ? name : '–'}</b>
+      <input type="range" min={0} max={1} step={0.01} value={vol} aria-label="Casque" title={`${Math.round(vol * 100)} %`} onChange={(e) => setPhonesVolume(Number(e.target.value))} />
+      <button type="button" disabled={!cart} onClick={stopPhones}>
+        CLEAR SOLO
+      </button>
+    </div>
+  );
+}
+
 export function App() {
   const [me, setMe] = useState<Me | null>(null);
   useEffect(() => {
@@ -74,22 +93,12 @@ export function App() {
 function Main({ me }: { me: Me }) {
   useLang();
   const { pages, sounds, rooms, connected } = useLive();
-  const [tab, setTabState] = useState<'carts' | 'lib'>(kept('tab') === 'lib' ? 'lib' : 'carts');
-  const [roomName, setRoomName] = useState<string | null>(kept('room'));
+  const kept0 = kept('tab');
+  const [tab, setTabState] = useState<'carts' | 'lib' | 'log'>(kept0 === 'lib' || kept0 === 'log' ? kept0 : 'carts');
   const [pageId, setPageId] = useState<string | null>(kept('page'));
   const [edit, setEdit] = useState(false);
   const [open, setOpen] = useState<number | null>(null);
-  const [dests, setDests] = useState<Dest[]>([]);
-  useEffect(() => {
-    const load = () =>
-      api<{ destinations: Dest[] }>('GET', '/api/destinations')
-        .then((v) => setDests(v.destinations))
-        .catch(() => {});
-    void load();
-    const id = setInterval(load, 10_000);
-    return () => clearInterval(id);
-  }, []);
-  const setTab = (t: 'carts' | 'lib') => {
+  const setTab = (t: 'carts' | 'lib' | 'log') => {
     setTabState(t);
     keep('tab', t);
   };
@@ -97,26 +106,42 @@ function Main({ me }: { me: Me }) {
     setPageId(id);
     keep('page', id);
   };
-  const pickRoom = (r: string) => {
-    setRoomName(r);
-    keep('room', r);
-  };
   const page = pages.find((p) => p.id === pageId) ?? pages[0];
-  // La régie : celle choisie, sinon la première du poste, sinon la première.
-  const roomInfo = me.rooms.find((r) => r.name === roomName) ?? me.rooms.find((r) => r.mine) ?? me.rooms[0];
+  // La régie : celle du poste ; hors poste (préparation), la première, montrée seulement.
+  const station = me.user.station;
+  const roomInfo = me.rooms.find((r) => r.mine) ?? me.rooms[0];
+  const prep = !me.rooms.some((r) => r.mine);
   const room = rooms.find((r) => r.room === roomInfo?.name);
-  const air = !!roomInfo?.air && !!room;
+  const air = !prep && !!roomInfo?.air && !!room;
   const byId = useMemo(() => new Map(sounds.map((s) => [s.id, s])), [sounds]);
   const canEdit = me.rights.edit;
+  const canUse = me.rights.edit || me.rights.play;
   const decks = room?.decks ?? [];
+
+  // La page choisie de dehors (API, OSC) pour cette régie.
+  const seen = useRef<number | null>(null);
+  const sel = room?.page;
+  useEffect(() => {
+    if (!sel) return;
+    if (seen.current !== null && seen.current !== sel[1]) {
+      pickPage(sel[0]);
+      setTab('carts');
+    }
+    seen.current = sel[1];
+  }, [sel?.[1]]);
 
   const play = (slot: number) => {
     if (!page || !room) return;
     if (!air) {
-      toast(me.rights.play ? 'Ce poste n’est pas dans cette régie' : 'Pas permis', 'error');
+      toast(prep ? 'Préparation : rien ne part à l’antenne' : 'Pas permis', 'error');
       return;
     }
     void call('POST', `/api/rooms/${encodeURIComponent(room.room)}/play`, { page: page.id, slot });
+  };
+  const openCart = (slot: number) => {
+    if (!canEdit || !page) return;
+    if (page.locked) toast('Page verrouillée', 'error');
+    else setOpen(slot);
   };
 
   // Le clavier : la touche d'une cartouche de la page la lance.
@@ -138,13 +163,6 @@ function Main({ me }: { me: Me }) {
     return () => removeEventListener('keydown', key);
   }, []);
 
-  const roomMenu = (e: MouseEvent) => {
-    if (me.rooms.length < 2) return;
-    openContextMenu(
-      e,
-      me.rooms.map((r) => ({ label: r.name, onClick: () => pickRoom(r.name) })),
-    );
-  };
   // Des fichiers glissés sur la page : un voile, puis la bibliothèque (une cartouche les prend elle-même).
   const [drag, setDrag] = useState(false);
   useEffect(() => {
@@ -173,6 +191,7 @@ function Main({ me }: { me: Me }) {
     };
   }, [canEdit]);
   const playing = page ? new Set(decks.filter((d) => d.page === page.id).map((d) => d.cart)).size : 0;
+  const locked = !!page?.locked;
 
   return (
     <div className="sd">
@@ -180,11 +199,11 @@ function Main({ me }: { me: Me }) {
         module="Sound"
         end={
           <>
-            <button type="button" className="room" disabled={me.rooms.length < 2} onClick={roomMenu}>
+            <span className="room" title={prep ? station?.name : roomInfo?.name}>
               <Monitor />
-              {roomInfo?.name}
-              {me.rooms.length > 1 && <Chevron />}
-            </button>
+              {prep ? 'Préparation' : station && !station.any ? station.name : roomInfo?.name}
+            </span>
+            <SoloBar />
             <Clock me={me} />
             <StatusPill connected={connected} />
             <UserMenu name={me.user.display || me.user.name} role={me.user.admin ? 'Administrateur des serveurs' : undefined} named onSignOut={() => (location.href = me.cockpit ? `${me.cockpit}?logout=1` : '/')} />
@@ -200,46 +219,71 @@ function Main({ me }: { me: Me }) {
             <Music />
             Bibliothèque
           </button>
+          <button type="button" className={tab === 'log' ? 'on' : ''} onClick={() => setTab('log')}>
+            <Log />
+            Journal
+          </button>
         </div>
       </TopBar>
-      <div className="body">
-        {tab === 'lib' ? <LibraryNav sounds={sounds} canEdit={canEdit} /> : <PagesNav pages={pages} current={page?.id} decks={decks} canEdit={canEdit} onPick={pickPage} />}
-        <main className="center">
-          {page && (
-            <>
-              <div className="ph">
-                <div>
-                  <h1>{page.name}</h1>
-                  <p>
-                    {page.carts.length} cartouche{page.carts.length > 1 ? 's' : ''}
-                    {playing > 0 && ` · ${playing} en lecture`}
-                  </p>
-                </div>
-                <div className="sp" />
-                {canEdit && (
-                  <>
-                    <div className="segmented">
-                      {LAYOUTS.map(([v, label]) => (
-                        <button key={v} type="button" className={page.layout === v ? 'on' : ''} onClick={() => void call('PUT', `/api/pages/${page.id}`, { layout: v })}>
-                          {label}
-                        </button>
-                      ))}
+      <div className={`body${tab === 'log' ? ' wide' : ''}`}>
+        {tab === 'log' ? (
+          <Journal me={me} />
+        ) : (
+          <>
+            {tab === 'lib' ? <LibraryNav sounds={sounds} canEdit={canEdit} /> : <PagesNav pages={pages} current={page?.id} decks={decks} canEdit={canEdit} onPick={pickPage} />}
+            <main className="center">
+              {page && (
+                <>
+                  <div className="ph">
+                    <div>
+                      <h1>{page.name}</h1>
+                      <p>
+                        {page.carts.length} cartouche{page.carts.length > 1 ? 's' : ''}
+                        {playing > 0 && ` · ${playing} en lecture`}
+                      </p>
                     </div>
-                    <button type="button" className={`btn ghost${edit ? ' on' : ''}`} onClick={() => setEdit(!edit)}>
-                      <Pencil />
-                      Modifier
-                    </button>
-                  </>
-                )}
-              </div>
-              <Grid page={page} sounds={byId} decks={decks} cued={room?.cued ?? []} edit={edit && canEdit} canEdit={canEdit} onPlay={play} onOpen={(slot) => canEdit && setOpen(slot)} />
-            </>
-          )}
-        </main>
-        <Side room={room} air={air} sounds={byId} dests={dests} />
+                    <div className="sp" />
+                    {canEdit && !locked && (
+                      <div className="segmented">
+                        {LAYOUTS.map(([v, label]) => (
+                          <button key={v} type="button" className={page.layout === v ? 'on' : ''} onClick={() => void call('PUT', `/api/ui/pages/${page.id}`, { layout: v })}>
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    {canUse && (
+                      <button
+                        type="button"
+                        className={`btn ghost${locked ? ' on' : ''}`}
+                        title="Verrou antenne"
+                        aria-label="Verrou antenne"
+                        onClick={() => {
+                          setEdit(false);
+                          void call('PUT', `/api/ui/pages/${page.id}/lock`, { locked: !locked });
+                        }}
+                      >
+                        <Lock />
+                        {locked && 'Verrouillée'}
+                      </button>
+                    )}
+                    {canEdit && !locked && (
+                      <button type="button" className={`btn ghost${edit ? ' on' : ''}`} onClick={() => setEdit(!edit)}>
+                        <Pencil />
+                        Modifier
+                      </button>
+                    )}
+                  </div>
+                  <Grid page={page} sounds={byId} decks={decks} cued={room?.cued ?? []} edit={edit && canEdit && !locked} canEdit={canEdit} canUse={canUse} air={air} onPlay={play} onOpen={openCart} />
+                </>
+              )}
+            </main>
+          </>
+        )}
+        <Side room={room} air={air} sounds={byId} />
       </div>
       {drag && <div className="drop-veil">Déposer pour importer</div>}
-      {open !== null && page && <CartDialog key={`${page.id}/${open}`} page={page} slot={open} sounds={sounds} onClose={() => setOpen(null)} />}
+      {open !== null && page && <CartDialog key={`${page.id}/${open}`} page={page} pages={pages} slot={open} sounds={sounds} onClose={() => setOpen(null)} />}
     </div>
   );
 }

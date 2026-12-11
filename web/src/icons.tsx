@@ -70,3 +70,30 @@ export const Play = () => (
     <path d="M7 4.5v15l12-7.5z" />
   </I>
 );
+export const Headphones = () => (
+  <I size={12}>
+    <path d="M3 14h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a9 9 0 0 1 18 0v7a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3" />
+  </I>
+);
+export const Lock = () => (
+  <I>
+    <rect x="4" y="11" width="16" height="10" rx="2" />
+    <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+  </I>
+);
+export const Pause = () => (
+  <I size={13}>
+    <path d="M8 5v14" />
+    <path d="M16 5v14" />
+  </I>
+);
+export const Log = () => (
+  <I>
+    <path d="M8 6h13" />
+    <path d="M8 12h13" />
+    <path d="M8 18h13" />
+    <path d="M3 6h.01" />
+    <path d="M3 12h.01" />
+    <path d="M3 18h.01" />
+  </I>
+);

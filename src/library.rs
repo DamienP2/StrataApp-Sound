@@ -235,6 +235,32 @@ impl Library {
         Ok(())
     }
 
+    /// Un son fait de ses échantillons (stéréo entrelacé), sans ffmpeg (les essais).
+    #[cfg(test)]
+    pub fn add_pcm(&self, id: &str, name: &str, pcm: &[f32]) -> Result<Sound, String> {
+        let frames = (pcm.len() / CH) as u64;
+        let file = format!("{id}.wav");
+        let mut data = wav_header(frames);
+        for v in pcm {
+            data.extend(v.to_le_bytes());
+        }
+        std::fs::write(self.dir.join(&file), &data).map_err(|e| e.to_string())?;
+        let s = Sound {
+            id: id.into(),
+            name: name.into(),
+            file,
+            dur_ms: frames * 1000 / RATE,
+            frames,
+            size: data.len() as u64,
+            created: now_ms(),
+            peaks: vec![128; PEAKS],
+        };
+        let mut l = self.list.lock().unwrap();
+        l.push(s.clone());
+        self.save(&l)?;
+        Ok(s)
+    }
+
     /// Importe un fichier (n'importe quel son que lit ffmpeg) : transcodé en WAV stéréo 48 kHz,
     /// ses crêtes mesurées au passage.
     pub fn import(&self, src: &Path, id: &str, name: &str) -> Result<Sound, String> {

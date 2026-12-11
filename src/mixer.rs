@@ -1,9 +1,11 @@
-//! Le mixage d'une régie : les cartouches lancées, chacune une voix (son niveau, ses fondus, sa
-//! fin), sommées en stéréo 48 kHz par blocs de 10 ms, puis le master. Les mesures du master : les
+//! Le mixage d'une régie : les cartouches lancées, chacune une voix (son gain, ses fondus, sa
+//! fin, sa pause), sommées en stéréo 48 kHz par blocs de 10 ms, puis le master. Les mesures du master : les
 //! crêtes de chaque canal, la sonie à court terme (LUFS, BS.1770, 3 s) et la crête vraie (dBTP,
 //! suréchantillonnage ×4).
 use serde::{Deserialize, Serialize};
 use std::{collections::VecDeque, sync::Arc};
+
+use crate::library::now_ms;
 
 /// La fréquence du son de Strata.
 pub const RATE: u64 = 48_000;
@@ -24,7 +26,8 @@ pub trait Pcm: Send + Sync {
     fn frames(&self) -> u64;
 }
 
-/// Ce qui se passe à la fin d'une cartouche.
+/// Ce qui se passe à la fin d'une cartouche : elle s'arrête (STOP) ou repart du début (LOOP).
+/// `next` : l'ancienne « Suivante », relue comme STOP enchaînée sur la suivante de la page.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum End {
@@ -32,6 +35,29 @@ pub enum End {
     Stop,
     Loop,
     Next,
+}
+
+/// Ce que fait un clic sur une cartouche qui joue.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Click {
+    /// Elle s'arrête (avec son fondu de sortie).
+    #[default]
+    Stop,
+    /// Elle repart du début.
+    Restart,
+    /// Elle se met en pause (un autre clic la reprend).
+    Pause,
+}
+
+/// Qui a lancé une cartouche (le journal) : le poste et la personne, et par où (`ui`, `api`,
+/// `osc`, `chain` : à la fin d'une autre).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Who {
+    pub station: String,
+    pub user: String,
+    pub by: String,
 }
 
 /// Plusieurs cartouches à la fois, ou une seule (la nouvelle arrête les autres).
@@ -58,9 +84,13 @@ pub struct Spec {
     pub end: u64,
     pub fade_in: u64,
     pub fade_out: u64,
-    /// Le niveau de la cartouche (linéaire).
+    /// Le gain de la cartouche (linéaire).
     pub gain: f32,
-    pub then: End,
+    pub looping: bool,
+    /// Une autre cartouche part à sa fin.
+    pub chain: bool,
+    pub click: Click,
+    pub who: Who,
 }
 
 /// Une voix qui joue.
@@ -68,6 +98,12 @@ struct Voice {
     id: u64,
     spec: Spec,
     pos: u64,
+    /// L'heure de son départ (ms depuis 1970) et ce qu'elle a joué (images).
+    started: u64,
+    played: u64,
+    /// En pause, et son gain de pause (qui va vers 0 ou 1 en 10 ms, sans clic).
+    paused: bool,
+    pg: f32,
     /// Déjà repartie du début (boucle) : plus de fondu d'entrée.
     looped: bool,
     looping: bool,
@@ -101,8 +137,23 @@ pub struct Deck {
     #[serde(rename = "loop")]
     pub looping: bool,
     pub fading: bool,
+    pub paused: bool,
     pub fader_db: f32,
-    pub then: End,
+    /// Une autre cartouche part à sa fin.
+    pub chain: bool,
+}
+
+/// Une cartouche qui a fini de jouer (le journal).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Played {
+    pub page: String,
+    pub slot: usize,
+    pub cart: String,
+    pub name: String,
+    /// Son départ (ms depuis 1970) et ce qu'elle a joué (ms, pauses non comprises).
+    pub started: u64,
+    pub played_ms: u64,
+    pub who: Who,
 }
 
 /// dB → linéaire (−∞ sous −90 dB).
@@ -134,11 +185,15 @@ fn ms(frames: u64) -> u64 {
 
 impl Voice {
     fn new(id: u64, spec: Spec) -> Voice {
-        let looping = spec.then == End::Loop;
+        let looping = spec.looping;
         Voice {
             id,
             pos: spec.start,
             spec,
+            started: now_ms(),
+            played: 0,
+            paused: false,
+            pg: 1.0,
             looped: false,
             looping,
             fader: 1.0,
@@ -147,6 +202,11 @@ impl Voice {
             fading: false,
             done: false,
         }
+    }
+
+    /// En pause, ou reprise (sans clic).
+    fn pause(&mut self, on: bool) {
+        self.paused = on;
     }
 
     /// Arrêtée au plus vite, sans clic.
@@ -183,7 +243,13 @@ impl Voice {
         let n = out.len() / CH;
         let (g0, g1) = (self.fader_now, self.fader);
         self.fader_now = g1;
+        // En pause, silencieuse : elle attend (arrêtée pendant sa pause, elle part).
+        if self.paused && self.pg <= 0.0 {
+            self.done = self.fade.is_some();
+            return None;
+        }
         let span = (n - from).max(1) as f32;
+        let step = 1.0 / DECLICK as f32;
         let mut i = from;
         while !self.done {
             if self.pos >= self.spec.end {
@@ -204,7 +270,12 @@ impl Voice {
             self.spec.pcm.read(self.pos, scratch);
             for k in 0..seg {
                 let p = self.pos + k as u64;
-                let mut env = self.spec.gain;
+                if self.paused {
+                    self.pg = (self.pg - step).max(0.0);
+                } else if self.pg < 1.0 {
+                    self.pg = (self.pg + step).min(1.0);
+                }
+                let mut env = self.spec.gain * self.pg;
                 if !self.looped && self.spec.fade_in > 0 {
                     let d = p - self.spec.start;
                     if d < self.spec.fade_in {
@@ -229,12 +300,15 @@ impl Voice {
                 for c in 0..CH {
                     out[o + c] += scratch[k * CH + c] * env * g;
                 }
-                if self.done {
+                if self.done || (self.paused && self.pg <= 0.0) {
                     self.pos = p + 1;
+                    self.played += k as u64 + 1;
+                    self.done |= self.fade.is_some() && self.paused;
                     return None;
                 }
             }
             self.pos += seg as u64;
+            self.played += seg as u64;
             i += seg;
         }
         None
@@ -256,8 +330,22 @@ impl Voice {
             file_ms: ms(s.pcm.frames()),
             looping: self.looping,
             fading: self.fading,
+            paused: self.paused,
             fader_db: (db(self.fader) * 10.0).round() / 10.0,
-            then: s.then,
+            chain: s.chain,
+        }
+    }
+
+    fn played(&self) -> Played {
+        let s = &self.spec;
+        Played {
+            page: s.page.clone(),
+            slot: s.slot,
+            cart: s.cart.clone(),
+            name: s.name.clone(),
+            started: self.started,
+            played_ms: ms(self.played),
+            who: s.who.clone(),
         }
     }
 }
@@ -271,6 +359,8 @@ pub struct Mix {
     pub master: f32,
     master_now: f32,
     scratch: Vec<f32>,
+    /// Les cartouches qui ont fini de jouer, pas encore notées au journal.
+    ended: Vec<Played>,
 }
 
 impl Default for Mix {
@@ -282,6 +372,7 @@ impl Default for Mix {
             master: 1.0,
             master_now: 1.0,
             scratch: Vec::new(),
+            ended: Vec::new(),
         }
     }
 }
@@ -300,18 +391,75 @@ impl Mix {
         id
     }
 
-    /// Lance la cartouche, ou l'arrête si elle joue déjà.
-    pub fn toggle(&mut self, spec: Spec) -> Option<u64> {
-        let mut stopped = false;
-        for v in self
-            .voices
+    /// Les voix d'une cartouche qui jouent encore (pas en train de s'arrêter).
+    fn live<'a>(&'a mut self, cart: &'a str) -> impl Iterator<Item = &'a mut Voice> + 'a {
+        self.voices
             .iter_mut()
-            .filter(|v| v.spec.cart == spec.cart && v.fade.is_none())
-        {
-            v.stop_soft();
-            stopped = true;
+            .filter(move |v| v.spec.cart == cart && v.fade.is_none())
+    }
+
+    /// Un clic sur la cartouche : lancée si elle ne joue pas, reprise si elle est en pause ;
+    /// sinon ce que dit son réglage (arrêtée, relancée, en pause).
+    pub fn toggle(&mut self, spec: Spec) -> Option<u64> {
+        let click = spec.click;
+        let mut on = false;
+        let mut resumed = false;
+        for v in self.live(&spec.cart) {
+            on = true;
+            if v.paused {
+                v.pause(false);
+                resumed = true;
+            }
         }
-        (!stopped).then(|| self.play(spec))
+        if !on {
+            return Some(self.play(spec));
+        }
+        if resumed {
+            return None;
+        }
+        match click {
+            Click::Stop => self.stop_cart(&spec.cart),
+            Click::Pause => self.live(&spec.cart).for_each(|v| v.pause(true)),
+            Click::Restart => {
+                self.live(&spec.cart).for_each(Voice::stop);
+                return Some(self.play(spec));
+            }
+        }
+        None
+    }
+
+    /// Lancée (ou reprise si elle est en pause) ; rien si elle joue déjà.
+    pub fn start(&mut self, spec: Spec) -> Option<u64> {
+        let mut on = false;
+        for v in self.live(&spec.cart) {
+            on = true;
+            v.pause(false);
+        }
+        (!on).then(|| self.play(spec))
+    }
+
+    /// Une cartouche arrêtée avec son fondu de sortie.
+    pub fn stop_cart(&mut self, cart: &str) {
+        self.live(cart).for_each(Voice::stop_soft);
+    }
+
+    /// Une cartouche en pause, ou reprise.
+    pub fn pause_cart(&mut self, cart: &str) {
+        let on = !self.live(cart).any(|v| v.paused);
+        self.live(cart).for_each(|v| v.pause(on));
+    }
+
+    /// Une cartouche fondue (en `ms`, sinon son fondu de sortie, sinon 2 s).
+    pub fn fade_cart(&mut self, cart: &str, ms: Option<u64>) {
+        let ids: Vec<u64> = self.live(cart).map(|v| v.id).collect();
+        for id in ids {
+            self.fade_by(id, ms);
+        }
+    }
+
+    /// La boucle des voix d'une cartouche (LOOP, STOP pendant qu'elle joue).
+    pub fn loop_cart(&mut self, cart: &str, on: bool) {
+        self.live(cart).for_each(|v| v.looping = on);
     }
 
     fn voice(&mut self, id: u64) -> Option<&mut Voice> {
@@ -324,15 +472,30 @@ impl Mix {
         }
     }
 
+    pub fn pause(&mut self, id: u64, on: bool) {
+        if let Some(v) = self.voice(id) {
+            v.pause(on);
+        }
+    }
+
     /// Un fondu de sortie : celui de la cartouche, sinon 2 s.
     pub fn fade(&mut self, id: u64) {
+        self.fade_by(id, None);
+    }
+
+    /// Un fondu de sortie de `ms` (None : celui de la cartouche, sinon 2 s).
+    pub fn fade_by(&mut self, id: u64, ms: Option<u64>) {
         if let Some(v) = self.voice(id) {
-            let len = if v.spec.fade_out > 0 {
-                v.spec.fade_out
-            } else {
-                frames(FADE_MS)
+            let len = match ms {
+                Some(ms) => frames(ms.min(60_000)),
+                None if v.spec.fade_out > 0 => v.spec.fade_out,
+                None => frames(FADE_MS),
             };
-            v.fade_out(len);
+            if len == 0 {
+                v.stop();
+            } else {
+                v.fade_out(len);
+            }
         }
     }
 
@@ -354,15 +517,15 @@ impl Mix {
         }
     }
 
-    pub fn fade_all(&mut self) {
+    pub fn fade_all(&mut self, ms: Option<u64>) {
         let ids: Vec<u64> = self.voices.iter().map(|v| v.id).collect();
         for id in ids {
-            self.fade(id);
+            self.fade_by(id, ms);
         }
     }
 
     /// Un bloc (`out` : stéréo entrelacé, remis à zéro). `next` donne la cartouche qui suit une
-    /// cartouche « Suivante » finie : elle part à l'image près, dans le même bloc.
+    /// cartouche enchaînée finie : elle part à l'image près, dans le même bloc.
     pub fn render(&mut self, out: &mut [f32], next: &mut dyn FnMut(&Spec) -> Option<Spec>) {
         out.fill(0.0);
         let mut k = 0;
@@ -370,7 +533,7 @@ impl Mix {
         while k < self.voices.len() {
             let ended = self.voices[k].render(out, from[k], &mut self.scratch);
             if let Some(at) = ended {
-                if self.voices[k].spec.then == End::Next && !self.voices[k].fading {
+                if self.voices[k].spec.chain && !self.voices[k].fading {
                     if let Some(s) = next(&self.voices[k].spec) {
                         self.play(s);
                         from.push(at);
@@ -378,6 +541,9 @@ impl Mix {
                 }
             }
             k += 1;
+        }
+        for v in self.voices.iter().filter(|v| v.done) {
+            self.ended.push(v.played());
         }
         self.voices.retain(|v| !v.done);
         let n = out.len() / CH;
@@ -396,11 +562,16 @@ impl Mix {
         self.voices.iter().map(Voice::deck).collect()
     }
 
-    /// Les cartouches « Suivante » qui iront jusqu'à leur fin : (page, case).
+    /// Les cartouches qui ont fini de jouer depuis le dernier appel.
+    pub fn take_ended(&mut self) -> Vec<Played> {
+        std::mem::take(&mut self.ended)
+    }
+
+    /// Les cartouches enchaînées qui iront jusqu'à leur fin : (page, case).
     pub fn cued(&self) -> Vec<(String, usize)> {
         self.voices
             .iter()
-            .filter(|v| v.spec.then == End::Next && !v.looping && v.fade.is_none())
+            .filter(|v| v.spec.chain && !v.looping && v.fade.is_none())
             .map(|v| (v.spec.page.clone(), v.spec.slot))
             .collect()
     }
@@ -657,7 +828,10 @@ mod tests {
             fade_in: 0,
             fade_out: 0,
             gain: 1.0,
-            then: End::Stop,
+            looping: false,
+            chain: false,
+            click: Click::Stop,
+            who: Who::default(),
         }
     }
 
@@ -728,7 +902,7 @@ mod tests {
     fn loops_and_next() {
         let mut m = Mix::default();
         let mut s = spec("a", 0, 300, |i| i as f32);
-        s.then = End::Loop;
+        s.looping = true;
         let id = m.play(s);
         let out = block(&mut m);
         assert_eq!(out[300 * CH], 0.0);
@@ -738,9 +912,9 @@ mod tests {
         m.set_loop(id, false);
         block(&mut m);
         assert!(m.decks().is_empty());
-        // « Suivante » : la suivante part à l'image près.
+        // Enchaînée : la suivante part à l'image près.
         let mut s = spec("a", 3, 100, |_| 0.25);
-        s.then = End::Next;
+        s.chain = true;
         m.play(s);
         assert_eq!(m.cued(), vec![("p".to_string(), 3)]);
         let mut out = vec![0.0; BLOCK * CH];
@@ -777,6 +951,63 @@ mod tests {
         assert!((out[0] - 0.25 * gain(-6.0)).abs() < 1e-4);
         assert_eq!(m.decks()[0].fader_db, -6.0);
         m.stop_all();
+        block(&mut m);
+        assert!(m.decks().is_empty());
+    }
+
+    #[test]
+    fn pause_and_clicks() {
+        let mut m = Mix::default();
+        let mut s = spec("a", 0, 1_000_000, |_| 0.5);
+        s.click = Click::Pause;
+        assert!(m.toggle(s.clone()).is_some());
+        block(&mut m);
+        // Un clic : en pause, sans clic (10 ms), puis rien ; la position ne bouge plus.
+        assert!(m.toggle(s.clone()).is_none());
+        let out = block(&mut m);
+        assert!(out[0] > 0.4 && out[(BLOCK - 1) * CH] == 0.0);
+        assert!(m.decks()[0].paused);
+        let pos = m.decks()[0].pos_ms;
+        assert_eq!(block(&mut m)[0], 0.0);
+        assert_eq!(m.decks()[0].pos_ms, pos);
+        // Un autre : reprise ; « play » ne la relance pas.
+        assert!(m.toggle(s.clone()).is_none());
+        block(&mut m);
+        assert!((block(&mut m)[0] - 0.5).abs() < 1e-6);
+        assert!(m.start(s.clone()).is_none());
+        assert_eq!(m.decks().len(), 1);
+        // Arrêtée pendant sa pause : elle part.
+        m.pause_cart("a");
+        block(&mut m);
+        m.stop_cart("a");
+        block(&mut m);
+        assert!(m.decks().is_empty());
+        let ended = m.take_ended();
+        assert_eq!(ended.len(), 1);
+        assert_eq!((ended[0].cart.as_str(), ended[0].played_ms), ("a", 50));
+        assert!(m.take_ended().is_empty());
+        // Relancée : l'ancienne voix s'arrête, une nouvelle part du début.
+        s.click = Click::Restart;
+        m.play(s.clone());
+        block(&mut m);
+        assert!(m.toggle(s.clone()).is_some());
+        block(&mut m);
+        assert_eq!(m.decks().len(), 1);
+        assert_eq!(m.decks()[0].pos_ms, 10);
+        // Fondue en 100 ms, puis partie.
+        m.fade_cart("a", Some(100));
+        for _ in 0..10 {
+            block(&mut m);
+        }
+        assert!(m.decks().is_empty());
+        // LOOP pendant la lecture.
+        m.play(spec("b", 1, 600, |_| 0.5));
+        m.loop_cart("b", true);
+        for _ in 0..5 {
+            block(&mut m);
+        }
+        assert!(m.decks()[0].looping);
+        m.fade_all(Some(0));
         block(&mut m);
         assert!(m.decks().is_empty());
     }

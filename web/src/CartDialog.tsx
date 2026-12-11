@@ -1,5 +1,6 @@
 // Le réglage d'une cartouche : son fichier, son début et sa fin sur la forme d'onde, ses fondus
-// d'entrée et de sortie, son niveau, sa fin (Stop, Boucle, Suivante), sa touche, sa couleur.
+// d'entrée et de sortie (ms), son gain, ce que fait un clic pendant sa lecture, sa fin (STOP,
+// LOOP), la cartouche qu'elle lance à sa fin, sa touche, sa couleur.
 import { useEffect, useRef, useState, type PointerEvent as RPointerEvent } from 'react';
 import { Dropdown, Modal, confirmDialog } from '@strata/ui';
 import { api, call, report } from './api';
@@ -7,13 +8,25 @@ import { Play, Stop } from './icons';
 import { COLORS, keyName, mmssd } from './util';
 import { sendFiles, soundFiles } from './uploads';
 import { Wave } from './Wave';
-import type { Cart, End, Page, Sound } from './types';
+import type { Cart, Click, End, Page, Sound } from './types';
 
-export function CartDialog({ page, slot, sounds, onClose }: { page: Page; slot: number; sounds: Sound[]; onClose: () => void }) {
+const CLICKS: [Click, string][] = [
+  ['stop', 'Arrêter'],
+  ['restart', 'Relancer'],
+  ['pause', 'Pause'],
+];
+
+export function CartDialog({ page, pages, slot, sounds, onClose }: { page: Page; pages: Page[]; slot: number; sounds: Sound[]; onClose: () => void }) {
   const was = page.carts.find((c) => c.slot === slot);
   const [c, setC] = useState<Cart>(
-    was ?? { id: '', slot, name: '', sound: '', color: Object.keys(COLORS)[slot % 8], key: 'auto', startMs: 0, endMs: null, fadeInMs: 0, fadeOutMs: 0, levelDb: 0, end: 'stop' },
+    was ?? { id: '', slot, name: '', sound: '', color: Object.keys(COLORS)[slot % 8], key: 'auto', startMs: 0, endMs: null, fadeInMs: 0, fadeOutMs: 0, levelDb: 0, end: 'stop', click: 'stop', then: '' },
   );
+  const nameOf = (x: Cart) => x.name || sounds.find((y) => y.id === x.sound)?.name || '—';
+  const chains = [
+    { value: '', label: 'Rien' },
+    { value: 'next', label: 'La suivante' },
+    ...pages.flatMap((p) => p.carts.filter((x) => x.sound && x.id !== was?.id).map((x) => ({ value: x.id, label: nameOf(x), group: p.name, note: x.key }))),
+  ];
   const set = (v: Partial<Cart>) => setC((x) => ({ ...x, ...v }));
   // Un son importé ici : pris tout de suite, avant que la liste ne l'apporte.
   const [mine, setMine] = useState<Sound[]>([]);
@@ -101,7 +114,7 @@ export function CartDialog({ page, slot, sounds, onClose }: { page: Page; slot: 
   const save = async () => {
     if (!c.sound) return;
     try {
-      await api('PUT', `/api/pages/${page.id}/carts/${slot}`, { ...c, startMs: start, endMs: c.endMs === null ? null : end });
+      await api('PUT', `/api/ui/pages/${page.id}/carts/${slot}`, { ...c, startMs: start, endMs: c.endMs === null ? null : end });
       onClose();
     } catch (e) {
       report(e);
@@ -109,11 +122,11 @@ export function CartDialog({ page, slot, sounds, onClose }: { page: Page; slot: 
   };
   const remove = async () => {
     if (!(await confirmDialog({ title: `Retirer « ${c.name || s?.name || ''} » ?`, confirm: 'Retirer', danger: true }))) return;
-    await call('DELETE', `/api/pages/${page.id}/carts/${slot}`);
+    await call('DELETE', `/api/ui/pages/${page.id}/carts/${slot}`);
     onClose();
   };
   const pct = (ms: number) => (file ? (ms / file) * 100 : 0);
-  const secs = (ms: number) => Math.round(ms / 100) / 10;
+  const msOf = (v: string) => Math.min(60_000, Math.max(0, Math.round(Number(v) || 0)));
   const fadeIn = Math.min(c.fadeInMs, end - start);
   const fadeOut = Math.min(c.fadeOutMs, end - start);
 
@@ -211,34 +224,44 @@ export function CartDialog({ page, slot, sounds, onClose }: { page: Page; slot: 
         </div>
         <div className="row">
           <label>
-            Fondu entrée (s)
-            <input className="in n" type="number" min={0} max={60} step={0.1} value={secs(c.fadeInMs)} onChange={(e) => set({ fadeInMs: Math.max(0, Math.round(Number(e.target.value) * 1000)) })} />
+            Fondu entrée (ms)
+            <input className="in n" type="number" min={0} max={60000} step={10} value={c.fadeInMs} onChange={(e) => set({ fadeInMs: msOf(e.target.value) })} />
           </label>
           <label>
-            Fondu sortie (s)
-            <input className="in n" type="number" min={0} max={60} step={0.1} value={secs(c.fadeOutMs)} onChange={(e) => set({ fadeOutMs: Math.max(0, Math.round(Number(e.target.value) * 1000)) })} />
+            Fondu sortie (ms)
+            <input className="in n" type="number" min={0} max={60000} step={10} value={c.fadeOutMs} onChange={(e) => set({ fadeOutMs: msOf(e.target.value) })} />
           </label>
         </div>
         <div className="row">
           <label>
-            Niveau (dB)
+            Gain (dB)
             <input className="in n" type="number" min={-60} max={12} step={0.5} value={c.levelDb} onChange={(e) => set({ levelDb: Number(e.target.value) || 0 })} />
           </label>
           <label>
-            À la fin
+            Clic pendant la lecture
             <div className="segmented" style={{ alignSelf: 'flex-start' }}>
-              {(
-                [
-                  ['stop', 'Stop'],
-                  ['loop', 'Boucle'],
-                  ['next', 'Suivante'],
-                ] as [End, string][]
-              ).map(([v, label]) => (
-                <button key={v} type="button" className={c.end === v ? 'on' : ''} onClick={() => set({ end: v })}>
+              {CLICKS.map(([v, label]) => (
+                <button key={v} type="button" className={c.click === v ? 'on' : ''} onClick={() => set({ click: v })}>
                   {label}
                 </button>
               ))}
             </div>
+          </label>
+        </div>
+        <div className="row">
+          <label>
+            À la fin
+            <div className="segmented" style={{ alignSelf: 'flex-start' }}>
+              {(['stop', 'loop'] as End[]).map((v) => (
+                <button key={v} type="button" className={c.end === v ? 'on' : ''} onClick={() => set({ end: v })}>
+                  {v.toUpperCase()}
+                </button>
+              ))}
+            </div>
+          </label>
+          <label>
+            Puis lancer
+            <Dropdown value={c.then} disabled={c.end === 'loop'} options={chains} onChange={(v) => set({ then: v })} />
           </label>
         </div>
         <div className="row">

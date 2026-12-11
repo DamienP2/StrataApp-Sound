@@ -1,6 +1,6 @@
 id = "sound"
 name = "Strata Sound"
-version = "0.1.0"
+version = "0.2.0"
 icon = "audio-lines"
 port = 8106
 access = "/strata/access"
@@ -14,6 +14,10 @@ command = "bin/strata-sound"
 
 [outputs]
 name = "Sorties"
+
+# L'API d'automatisation : sans session, gardée par la clé de Sound (Réglages › Sound › API).
+[relay]
+public = ["/api/carts/", "/api/stop-all", "/api/fade-all", "/api/pages", "/api/state", "/api/events"]
 
 [[storage]]
 id = "sounds"

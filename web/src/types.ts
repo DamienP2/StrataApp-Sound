@@ -1,5 +1,6 @@
 // Ce que renvoie le serveur de Strata Sound.
-export type End = 'stop' | 'loop' | 'next';
+export type End = 'stop' | 'loop';
+export type Click = 'stop' | 'restart' | 'pause';
 export type Mode = 'overlay' | 'single';
 
 export interface Cart {
@@ -15,12 +16,17 @@ export interface Cart {
   fadeOutMs: number;
   levelDb: number;
   end: End;
+  /** Ce que fait un clic pendant la lecture. */
+  click: Click;
+  /** La cartouche lancée à sa fin : '' (aucune), 'next' (la suivante de la page) ou un identifiant. */
+  then: string;
 }
 
 export interface Page {
   id: string;
   name: string;
   layout: string;
+  locked: boolean;
   carts: Cart[];
 }
 
@@ -48,8 +54,9 @@ export interface Deck {
   fileMs: number;
   loop: boolean;
   fading: boolean;
+  paused: boolean;
   faderDb: number;
-  then: End;
+  chain: boolean;
 }
 
 export interface Conf {
@@ -64,6 +71,8 @@ export interface Room {
   conf: Conf;
   decks: Deck[];
   cued: [string, number][];
+  /** La page montrée, choisie de dehors (API, OSC), et combien de fois. */
+  page: [string, number] | null;
   peak: [number, number];
   hold: [number, number];
   lufs: number | null;
@@ -89,9 +98,16 @@ export interface Me {
   cockpit: string | null;
 }
 
-export interface Dest {
-  id: string;
+export interface Entry {
+  at: number;
+  room: string;
+  page: string;
+  pageName: string;
+  slot: number;
+  cart: string;
   name: string;
-  kind: string;
-  room: string | null;
+  durMs: number;
+  station: string;
+  user: string;
+  by: 'ui' | 'api' | 'osc' | 'chain' | '';
 }

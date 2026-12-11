@@ -2,13 +2,17 @@
 //! chacune un son de la bibliothèque lancé d'un clic ou d'une touche ; le mixage de chaque régie
 //! est écrit dans un flux MXL que le Core envoie vers sa sortie (ST 2110-30, AES67, SDI…). Un
 //! plugin derrière le Core (docs/APPLIS.md du Core) : il écoute sur `STRATA_APP_BIND`, le Core le
-//! relaie et dit qui est connecté.
+//! relaie et dit qui est connecté. Les automates (Companion, Stream Deck…) passent par l'API
+//! d'automatisation (`control`, une clé) ou par OSC.
 mod api;
 mod bus;
+mod control;
 mod core;
 mod dests;
+mod journal;
 mod library;
 mod mixer;
+mod osc;
 mod pages;
 mod strata;
 mod user;
@@ -53,12 +57,31 @@ pub struct Room {
 /// La régie de Sound quand le Core n'en règle aucune.
 pub const DEFAULT_ROOM: &str = "Régie";
 
+/// Le port OSC par défaut.
+pub const OSC_PORT: u16 = 9106;
+
 /// Les réglages de Sound (`settings.json`), réglés dans le Core.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
     /// Les sorties par régie.
     pub rooms: Vec<Room>,
+    /// La clé de l'API d'automatisation (`Authorization: Bearer <clé>`).
+    pub api_key: String,
+    /// OSC (UDP) : ouvert ou non, son port.
+    pub osc: bool,
+    pub osc_port: u16,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            rooms: Vec::new(),
+            api_key: String::new(),
+            osc: false,
+            osc_port: OSC_PORT,
+        }
+    }
 }
 
 impl Settings {
@@ -71,7 +94,14 @@ impl Settings {
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default();
+        let key = s.api_key.clone();
         s.clamp();
+        if s.api_key != key {
+            // Une clé neuve : gardée.
+            if let Err(e) = s.save(dir) {
+                tracing::warn!("settings: {e}");
+            }
+        }
         s
     }
 
@@ -86,6 +116,13 @@ impl Settings {
             seen.push(r.name.clone());
             new
         });
+        self.api_key = self.api_key.trim().to_string();
+        if self.api_key.len() < 16 {
+            self.api_key = control::new_key();
+        }
+        if self.osc_port < 1024 {
+            self.osc_port = OSC_PORT;
+        }
     }
 
     pub(crate) fn save(&self, dir: &Path) -> std::io::Result<()> {
@@ -106,6 +143,7 @@ pub struct App {
     /// Ce qui se règle de chaque régie (`buses.json`).
     confs: Mutex<BTreeMap<String, bus::Conf>>,
     pub dests: dests::Dests,
+    pub journal: journal::Journal,
     /// Change à chaque changement des pages ou de la bibliothèque (les écrans les relisent).
     version: AtomicU64,
     mxl: Mutex<Option<Arc<Mxl>>>,
@@ -265,8 +303,8 @@ impl App {
         self.version.load(Ordering::Relaxed)
     }
 
-    /// Une cartouche prête à partir.
-    pub fn spec(&self, page: &str, slot: usize) -> Result<mixer::Spec, String> {
+    /// Une cartouche prête à partir, lancée par `who`.
+    pub fn spec(&self, page: &str, slot: usize, who: mixer::Who) -> Result<mixer::Spec, String> {
         let p = self.pages.get(page).ok_or("no such page")?;
         if slot >= p.slots() {
             return Err("no such cart".into());
@@ -290,15 +328,39 @@ impl App {
             fade_in: mixer::frames(c.fade_in_ms).min(end - start),
             fade_out: mixer::frames(c.fade_out_ms).min(end - start),
             gain: mixer::gain(c.level_db),
-            then: c.end,
+            looping: c.end == mixer::End::Loop,
+            chain: !c.then.is_empty(),
+            click: c.click,
+            who,
         })
     }
 
-    /// La cartouche qui suit une cartouche « Suivante » : la prochaine de sa page.
-    pub fn spec_after(&self, page: &str, slot: usize) -> Option<mixer::Spec> {
-        let p = self.pages.get(page)?;
-        let next = p.after(slot)?.slot;
-        self.spec(page, next).ok()
+    /// La cartouche lancée à la fin d'une autre (enchaînement), par qui a lancé la première.
+    pub fn spec_after(&self, prev: &mixer::Spec) -> Option<mixer::Spec> {
+        let (page, slot) = self.pages.chain(&prev.page, prev.slot)?;
+        let who = mixer::Who {
+            by: "chain".into(),
+            ..prev.who.clone()
+        };
+        self.spec(&page, slot, who).ok()
+    }
+
+    /// Ce que dit le journal de qui lance depuis l'interface : son poste, son nom.
+    pub fn who(&self, u: &User) -> mixer::Who {
+        mixer::Who {
+            station: u
+                .station
+                .as_ref()
+                .filter(|st| !st.any)
+                .map(|st| st.name.clone())
+                .unwrap_or_default(),
+            user: if u.display.is_empty() {
+                u.name.clone()
+            } else {
+                u.display.clone()
+            },
+            by: "ui".into(),
+        }
     }
 
     /// Ce que l'utilisateur peut faire : un administrateur tout, sinon les droits donnés par le
@@ -444,6 +506,7 @@ async fn main() {
         buses: Mutex::new(Vec::new()),
         confs: Mutex::new(confs),
         dests: dests::Dests::default(),
+        journal: journal::Journal::open(&data_dir),
         version: AtomicU64::new(1),
         mxl: Mutex::new(None),
         failed: Mutex::new(None),
@@ -457,6 +520,8 @@ async fn main() {
     {
         let a = app.clone();
         std::thread::spawn(move || dests::Dests::run(a));
+        let a = app.clone();
+        std::thread::spawn(move || osc::run(a));
         // MXL ouvert dès qu'une régie a une sortie (ici : le Core peut tarder à répondre).
         let a = app.clone();
         std::thread::spawn(move || loop {
@@ -471,6 +536,7 @@ async fn main() {
         .route("/api/me", get(me))
         .merge(strata::routes())
         .merge(api::routes())
+        .merge(control::routes())
         .fallback(web)
         .with_state(app.clone());
     let listener = match tokio::net::TcpListener::bind(&bind).await {
@@ -494,4 +560,228 @@ async fn main() {
     let a = app.clone();
     let _ = tokio::task::spawn_blocking(move || a.dests.give_back_all(&a)).await;
     tracing::info!("Strata Sound stopped");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{body::Body, http::Request};
+    use tower::ServiceExt;
+
+    /// Sound sans le Core, avec une régie et une page : « Virgule » (50 ms) en case 1, enchaînée
+    /// sur « Bed » (case 2).
+    fn app(name: &str) -> (Arc<App>, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("sound-{name}-{}", pages::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let app = Arc::new(App {
+            app_id: "sound".into(),
+            data_dir: dir.clone(),
+            core: core::Core::new("http://127.0.0.1:9"),
+            lib: library::Library::open(dir.join("sounds"), &dir),
+            pages: pages::Pages::open(&dir),
+            settings: RwLock::new(Settings::load(&dir)),
+            buses: Mutex::new(Vec::new()),
+            confs: Mutex::new(BTreeMap::new()),
+            dests: dests::Dests::default(),
+            journal: journal::Journal::open(&dir),
+            version: AtomicU64::new(1),
+            mxl: Mutex::new(None),
+            failed: Mutex::new(None),
+        });
+        app.sync_buses();
+        app.lib.add_pcm("s1", "Virgule", &[0.1; 2 * 2400]).unwrap();
+        app.lib.add_pcm("s2", "Bed", &[0.1; 2 * 480_000]).unwrap();
+        app.pages
+            .edit("page-1", |p| {
+                let a = pages::Cart {
+                    sound: "s1".into(),
+                    key: "F1".into(),
+                    then: "next".into(),
+                    ..pages::Cart::default()
+                };
+                p.put(a, || "c1".into())?;
+                let b = pages::Cart {
+                    slot: 1,
+                    sound: "s2".into(),
+                    ..pages::Cart::default()
+                };
+                p.put(b, || "c2".into())
+            })
+            .unwrap();
+        (app, dir)
+    }
+
+    fn router(app: &Arc<App>) -> Router {
+        Router::new()
+            .merge(api::routes())
+            .merge(control::routes())
+            .with_state(app.clone())
+    }
+
+    const ROOM: &str = "R%C3%A9gie";
+
+    /// Une requête relayée par le Core : un utilisateur, ses droits, son poste (dans `rooms`).
+    fn req(how: &str, rights: &str, rooms: Option<&str>, body: &str) -> Request<Body> {
+        let (method, uri) = how.split_once(' ').unwrap();
+        let mut r = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("content-type", "application/json")
+            .header("x-strata-user-id", "u1")
+            .header("x-strata-user-name", "Ann")
+            .header("x-strata-rights", rights);
+        if let Some(rooms) = rooms {
+            r = r
+                .header("x-strata-station", "st1")
+                .header("x-strata-station-name", "Son%201")
+                .header("x-strata-station-rooms", rooms);
+        }
+        r.body(Body::from(body.to_string())).unwrap()
+    }
+
+    async fn status(app: &Arc<App>, r: Request<Body>) -> u16 {
+        router(app).oneshot(r).await.unwrap().status().as_u16()
+    }
+
+    /// Attend que la régie en vienne là (2 s au plus).
+    fn wait(app: &App, what: impl Fn(&bus::Status) -> bool) -> bool {
+        for _ in 0..200 {
+            if what(&app.buses()[0].status()) {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        false
+    }
+
+    /// Une cartouche de la régie qui joue.
+    fn on(cart: &str) -> impl Fn(&bus::Status) -> bool + '_ {
+        move |s| s.decks.iter().any(|d| d.cart == cart)
+    }
+
+    #[tokio::test]
+    async fn the_antenna_from_a_workstation_only() {
+        let (app, dir) = app("air");
+        let play_uri = format!("POST /api/rooms/{ROOM}/play");
+        let body = r#"{"page":"page-1","slot":1}"#;
+        let play = |rights: &str, rooms: Option<&str>| req(&play_uri, rights, rooms, body);
+        // Hors poste : préparation, rien ne part (même avec le droit).
+        assert_eq!(status(&app, play("sound.play", None)).await, 403);
+        let all = format!("POST /api/rooms/{ROOM}/all");
+        let r = req(&all, "sound.play", None, r#"{"cmd":"stop"}"#);
+        assert_eq!(status(&app, r).await, 403);
+        let master = format!("PUT /api/rooms/{ROOM}");
+        let r = req(&master, "sound.play", None, r#"{"masterDb":-6}"#);
+        assert_eq!(status(&app, r).await, 403);
+        // Un poste d'une autre régie, ou sans le droit.
+        let other = Some("R%C3%A9gie%20B");
+        assert_eq!(status(&app, play("sound.play", other)).await, 403);
+        assert_eq!(status(&app, play("sound.edit", Some(ROOM))).await, 403);
+        assert!(app.buses()[0].status().decks.is_empty());
+        // Depuis un poste de la régie, avec le droit : à l'antenne.
+        assert_eq!(status(&app, play("sound.play", Some(ROOM))).await, 204);
+        assert!(wait(&app, on("c2")));
+        // Préparer reste permis hors poste : LOOP / STOP (la lecture suit).
+        let end = "PUT /api/ui/pages/page-1/carts/1/end";
+        let r = req(end, "sound.edit", None, r#"{"end":"loop"}"#);
+        assert_eq!(status(&app, r).await, 204);
+        let c = app.pages.get("page-1").unwrap().cart(1).unwrap().clone();
+        assert_eq!(c.end, mixer::End::Loop);
+        assert!(wait(&app, |s| s.decks.iter().all(|d| d.looping)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn the_automation_api() {
+        let (app, dir) = app("api");
+        let key = app.settings().api_key;
+        let post = |uri: &str| {
+            Request::post(uri)
+                .header("authorization", format!("Bearer {key}"))
+                .body(Body::empty())
+                .unwrap()
+        };
+        // Sans clé, ou une mauvaise : refusé.
+        let r = Request::post("/api/carts/page-1/1/play");
+        assert_eq!(status(&app, r.body(Body::empty()).unwrap()).await, 401);
+        let r = Request::post("/api/stop-all?key=0123456789abcdef0123");
+        assert_eq!(status(&app, r.body(Body::empty()).unwrap()).await, 401);
+        assert_eq!(status(&app, post("/api/carts/page-1/9/play")).await, 404);
+        assert_eq!(status(&app, post("/api/carts/page-1/1/rewind")).await, 400);
+        // Lancée par sa touche, sans poste : « Virgule » joue, puis « Bed » enchaîné.
+        assert_eq!(status(&app, post("/api/carts/page-1/F1/play")).await, 200);
+        assert!(wait(&app, on("c2")));
+        let j = app.journal.list(0, u64::MAX, 10);
+        assert_eq!(j.len(), 1);
+        assert_eq!((j[0].name.as_str(), j[0].by.as_str()), ("Virgule", "api"));
+        assert_eq!(j[0].dur_ms, 50);
+        // Pause, reprise, LOOP, fondu.
+        assert_eq!(status(&app, post("/api/carts/page-1/2/pause")).await, 200);
+        assert!(wait(&app, |s| s.decks.iter().any(|d| d.paused)));
+        assert_eq!(status(&app, post("/api/carts/1/2/pause")).await, 200);
+        assert!(wait(&app, |s| s.decks.iter().all(|d| !d.paused)));
+        let r = post("/api/carts/page-1/2/end?mode=loop");
+        assert_eq!(status(&app, r).await, 200);
+        assert!(wait(&app, |s| s.decks.iter().all(|d| d.looping)));
+        let r = post("/api/carts/page-1/2/fade?ms=50");
+        assert_eq!(status(&app, r).await, 200);
+        assert!(wait(&app, |s| s.decks.is_empty()));
+        let j = app.journal.list(0, u64::MAX, 10);
+        assert_eq!(j.len(), 2);
+        assert_eq!((j[0].name.as_str(), j[0].by.as_str()), ("Bed", "chain"));
+        // Prête, la page montrée, l'état.
+        assert_eq!(status(&app, post("/api/carts/page-1/1/cue")).await, 200);
+        assert!(wait(&app, |s| s.cued.contains(&("page-1".into(), 0))));
+        assert_eq!(status(&app, post("/api/pages/Page%201/select")).await, 200);
+        let page = app.buses()[0].status().page;
+        assert_eq!(page, Some(("page-1".to_string(), 1)));
+        let r = Request::get(format!("/api/state?key={key}"));
+        let res = router(&app)
+            .oneshot(r.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let body = axum::body::to_bytes(res.into_body(), 1 << 20).await;
+        let v: Value = serde_json::from_slice(&body.unwrap()).unwrap();
+        assert_eq!(v["rooms"][0]["id"], "regie");
+        assert_eq!(v["pages"][0]["carts"][1]["end"], "loop");
+        assert_eq!(v["pages"][0]["carts"][0]["then"], "next");
+        // OSC : les mêmes commandes.
+        osc::run_message(&app, "/rooms/regie/carts/page-1/2/play", &[]).unwrap();
+        assert!(wait(&app, |s| s.decks.len() == 1));
+        osc::run_message(&app, "/stop-all", &[osc::Arg::Int(0)]).unwrap();
+        osc::run_message(&app, "/stop-all", &[osc::Arg::Int(1)]).unwrap();
+        assert!(wait(&app, |s| s.decks.is_empty()));
+        assert!(osc::run_message(&app, "/carts/page-1/2/end", &[]).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn the_lock_keeps_the_carts() {
+        let (app, dir) = app("lock");
+        let lock = "PUT /api/ui/pages/page-1/lock";
+        let r = req(lock, "sound.play", None, r#"{"locked":true}"#);
+        assert_eq!(status(&app, r).await, 204);
+        let del = "DELETE /api/ui/pages/page-1/carts/0";
+        assert_eq!(status(&app, req(del, "sound.edit", None, "")).await, 409);
+        let swap = "POST /api/ui/pages/page-1/swap";
+        let r = req(swap, "sound.edit", None, r#"{"a":0,"b":1}"#);
+        assert_eq!(status(&app, r).await, 409);
+        let page = "DELETE /api/ui/pages/page-1";
+        assert_eq!(status(&app, req(page, "sound.edit", None, "")).await, 409);
+        assert_eq!(app.pages.get("page-1").unwrap().carts.len(), 2);
+        // Le lancement reste possible.
+        let play = format!("POST /api/rooms/{ROOM}/play");
+        let body = r#"{"page":"page-1","slot":1}"#;
+        let r = req(&play, "sound.play", Some(ROOM), body);
+        assert_eq!(status(&app, r).await, 204);
+        let r = req(lock, "sound.edit", None, r#"{"locked":false}"#);
+        assert_eq!(status(&app, r).await, 204);
+        assert_eq!(status(&app, req(del, "sound.edit", None, "")).await, 204);
+        // Une page neuve : un identifiant lisible.
+        let body = r#"{"name":"Journal 20h"}"#;
+        let r = req("POST /api/ui/pages", "sound.edit", None, body);
+        assert_eq!(status(&app, r).await, 200);
+        assert!(app.pages.get("journal-20h").is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

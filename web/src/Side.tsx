@@ -1,13 +1,13 @@
 // La lecture et la sortie d'une régie : les cartouches qui jouent (compte à rebours, rouge à la
-// fin ; boucle, fondu, fader, stop), la sortie (sa destination, superposer ou une à la fois, les
-// vumètres, LUFS, dBTP, master), puis Fondu tout et Stop tout.
-import { Dropdown } from '@strata/ui';
+// fin ; boucle, fondu, pause, fader, stop), la sortie (superposer ou une à la fois, les
+// vumètres, LUFS, dBTP, master ; sa destination se règle dans le Core), puis Fondu tout et Stop
+// tout.
 import { call } from './api';
 import { Fader } from './Fader';
-import { Fade, Loop, Stop } from './icons';
+import { Fade, Loop, Pause, Play, Stop } from './icons';
 import { color, mmss, num } from './util';
 import { Wave } from './Wave';
-import type { Dest, Room, Sound } from './types';
+import type { Room, Sound } from './types';
 
 /** La place d'un niveau sur l'échelle (0, −9, −20, −40, −60 à intervalles égaux). */
 const MARKS = [0, -9, -20, -40, -60];
@@ -21,14 +21,10 @@ export function vuPos(db: number) {
   return 0;
 }
 
-export function Side({ room, air, sounds, dests }: { room?: Room; air: boolean; sounds: Map<string, Sound>; dests: Dest[] }) {
+export function Side({ room, air, sounds }: { room?: Room; air: boolean; sounds: Map<string, Sound> }) {
   const base = room ? `/api/rooms/${encodeURIComponent(room.room)}` : '';
   const decks = room?.decks ?? [];
   const conf = room?.conf;
-  const mine = dests.filter((d) => d.room === room?.room);
-  const outs = mine.length ? mine : dests;
-  const options = [{ value: '', label: 'Aucune' }, ...outs.map((d) => ({ value: d.id, label: d.name, note: d.kind }))];
-  if (conf?.output && !outs.some((d) => d.id === conf.output)) options.push({ value: conf.output, label: conf.output, note: '' });
   const deckCmd = (id: number, body: object) => call('POST', `${base}/decks/${id}`, body);
   return (
     <aside className="right">
@@ -56,6 +52,9 @@ export function Side({ room, air, sounds, dests }: { room?: Room; air: boolean; 
                   <button type="button" className={`ib2${d.fading ? ' on' : ''}`} disabled={!air || d.fading} title="Fondu" onClick={() => deckCmd(d.id, { cmd: 'fade' })}>
                     <Fade />
                   </button>
+                  <button type="button" className={`ib2${d.paused ? ' on' : ''}`} disabled={!air} title={d.paused ? 'Reprendre' : 'Pause'} onClick={() => deckCmd(d.id, { cmd: 'pause', on: !d.paused })}>
+                    {d.paused ? <Play /> : <Pause />}
+                  </button>
                   <Fader db={d.faderDb} disabled={!air} onChange={(db) => void deckCmd(d.id, { cmd: 'fader', db })} />
                   <button type="button" className="ib2 stop" disabled={!air} title="Stop" onClick={() => deckCmd(d.id, { cmd: 'stop' })}>
                     <Stop />
@@ -70,8 +69,6 @@ export function Side({ room, air, sounds, dests }: { room?: Room; air: boolean; 
         <header>Sortie</header>
         <div className="ib">
           <div className="kv">
-            <span>Vers</span>
-            <Dropdown value={conf?.output ?? ''} options={options} disabled={!air} onChange={(v) => void call('PUT', base, { output: v })} />
             <span>Lecture</span>
             <div className="segmented" style={{ justifySelf: 'start' }}>
               {(

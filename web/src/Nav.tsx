@@ -1,10 +1,11 @@
 // La colonne de gauche : les pages (leur nombre de cartouches, un point rouge quand une des
-// leurs joue), ou la bibliothèque (les sons importés, à glisser sur une cartouche).
+// leurs joue, un cadenas sous le verrou antenne), ou la bibliothèque (les sons importés, à glisser sur une cartouche).
 import { useRef, useState, type MouseEvent } from 'react';
 import { LoaderCircle } from 'lucide-react';
 import { confirmDialog, openContextMenu, promptDialog } from '@strata/ui';
 import { api, call, report } from './api';
-import { Play } from './icons';
+import { Lock, Play } from './icons';
+import { stopPhones } from './phones';
 import { SOUND_TYPE } from './Grid';
 import { sendFiles, soundFiles, useUploads } from './uploads';
 import { mmss } from './util';
@@ -15,27 +16,27 @@ export function PagesNav({ pages, current, decks, canEdit, onPick }: { pages: Pa
     const name = await promptDialog({ title: 'Nouvelle page', label: 'Nom', confirm: 'Créer' });
     if (!name?.trim()) return;
     try {
-      const p = await api<Page>('POST', '/api/pages', { name });
+      const p = await api<Page>('POST', '/api/ui/pages', { name });
       onPick(p.id);
     } catch (e) {
       report(e);
     }
   };
   const menu = (e: MouseEvent, p: Page) => {
-    if (!canEdit) return;
+    if (!canEdit || p.locked) return;
     openContextMenu(e, [
       {
         label: 'Renommer',
         onClick: async () => {
           const name = await promptDialog({ title: 'Renommer', label: 'Nom', value: p.name, confirm: 'Renommer' });
-          if (name?.trim()) void call('PUT', `/api/pages/${p.id}`, { name });
+          if (name?.trim()) void call('PUT', `/api/ui/pages/${p.id}`, { name });
         },
       },
       {
         label: 'Supprimer',
         danger: true,
         onClick: async () => {
-          if (await confirmDialog({ title: `Supprimer « ${p.name} » ?`, confirm: 'Supprimer', danger: true })) void call('DELETE', `/api/pages/${p.id}`);
+          if (await confirmDialog({ title: `Supprimer « ${p.name} » ?`, confirm: 'Supprimer', danger: true })) void call('DELETE', `/api/ui/pages/${p.id}`);
         },
       },
     ]);
@@ -46,6 +47,7 @@ export function PagesNav({ pages, current, decks, canEdit, onPick }: { pages: Pa
       {pages.map((p) => (
         <button key={p.id} type="button" className={`ni${p.id === current ? ' on' : ''}`} onClick={() => onPick(p.id)} onContextMenu={(e) => menu(e, p)}>
           <span className="g">{p.name}</span>
+          {p.locked && <Lock />}
           {decks.some((d) => d.page === p.id) && <span className="pl" />}
           <small>{p.carts.length}</small>
         </button>
@@ -65,6 +67,7 @@ export function listen(id: string | null, onEnd?: () => void) {
   preview?.pause();
   preview = null;
   if (!id) return;
+  stopPhones();
   preview = new Audio(`/api/sounds/${id}/audio`);
   preview.onended = () => onEnd?.();
   void preview.play().catch(() => onEnd?.());

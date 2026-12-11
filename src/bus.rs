@@ -1,6 +1,7 @@
 //! La sortie d'une régie : son mixage, écrit en continu dans son flux MXL
 //! (`sound/<régie>/audio`, stéréo 48 kHz), que le Core envoie vers la sortie choisie. Un fil par
 //! régie, qui écrit 20 ms en avance par blocs de 10 ms : une cartouche part dans les 20 ms.
+//! Chaque cartouche finie est notée au journal de diffusion.
 use serde::{Deserialize, Serialize};
 use std::{
     sync::{mpsc, Arc, Mutex},
@@ -8,6 +9,7 @@ use std::{
 };
 
 use crate::{
+    journal::Entry,
     mixer::{self, Deck, Meter, Mix, Mode, Spec, BLOCK, CH, RATE},
     App,
 };
@@ -36,13 +38,23 @@ impl Default for Conf {
 }
 
 pub enum Cmd {
+    /// Un clic : lancée, ou ce que dit son réglage si elle joue.
     Toggle(Box<Spec>),
+    /// Lancée, ou reprise si elle est en pause.
+    Play(Box<Spec>),
+    /// Prête (PRÊT sur sa case) : (page, case, cartouche).
+    Cue(String, usize, String),
+    StopCart(String),
+    PauseCart(String),
+    FadeCart(String, Option<u64>),
+    LoopCart(String, bool),
     Stop(u64),
     Fade(u64),
+    Pause(u64, bool),
     Loop(u64, bool),
     Fader(u64, f32),
     StopAll,
-    FadeAll,
+    FadeAll(Option<u64>),
     Conf(Conf),
     Quit,
 }
@@ -55,8 +67,11 @@ pub struct Status {
     pub flow: String,
     pub conf: Conf,
     pub decks: Vec<Deck>,
-    /// Les cartouches qui partiront à la fin d'une autre : [page, case].
+    /// Les cartouches prêtes (celles qui partiront à la fin d'une autre, celles qu'on a dites
+    /// prêtes) : [page, case].
     pub cued: Vec<(String, usize)>,
+    /// La page montrée sur cette régie, choisie de dehors (API, OSC), et combien de fois.
+    pub page: Option<(String, u64)>,
     pub peak: [f32; CH],
     pub hold: [f32; CH],
     pub lufs: Option<f32>,
@@ -71,28 +86,12 @@ pub struct Bus {
     pub flow: String,
     tx: Mutex<mpsc::Sender<Cmd>>,
     pub status: Arc<Mutex<Status>>,
+    page: Mutex<Option<(String, u64)>>,
 }
 
 /// Le nom d'un flux d'après celui de la régie (« Régie A » → `regie-a`).
 pub fn slug(name: &str) -> String {
-    let mut s = String::new();
-    for c in name.chars() {
-        let c = match c {
-            'à' | 'â' | 'ä' | 'À' | 'Â' | 'Ä' => 'a',
-            'é' | 'è' | 'ê' | 'ë' | 'É' | 'È' | 'Ê' | 'Ë' => 'e',
-            'î' | 'ï' | 'Î' | 'Ï' => 'i',
-            'ô' | 'ö' | 'Ô' | 'Ö' => 'o',
-            'ù' | 'û' | 'ü' | 'Ù' | 'Û' | 'Ü' => 'u',
-            'ç' | 'Ç' => 'c',
-            c => c.to_ascii_lowercase(),
-        };
-        if c.is_ascii_alphanumeric() {
-            s.push(c);
-        } else if !s.is_empty() && !s.ends_with('-') {
-            s.push('-');
-        }
-    }
-    let s = s.trim_end_matches('-').to_string();
+    let s = crate::pages::slug(name);
     if s.is_empty() {
         "room".into()
     } else {
@@ -130,6 +129,7 @@ impl Bus {
             status: status.clone(),
             out: None,
             tried: None,
+            armed: Vec::new(),
         };
         std::thread::Builder::new()
             .name(format!("bus-{flow}"))
@@ -140,6 +140,7 @@ impl Bus {
             flow: flow.to_string(),
             tx: Mutex::new(tx),
             status,
+            page: Mutex::new(None),
         }
     }
 
@@ -148,7 +149,16 @@ impl Bus {
     }
 
     pub fn status(&self) -> Status {
-        self.status.lock().unwrap().clone()
+        let mut s = self.status.lock().unwrap().clone();
+        s.page = self.page.lock().unwrap().clone();
+        s
+    }
+
+    /// La page à montrer sur les écrans de la régie.
+    pub fn select(&self, page: &str) {
+        let mut p = self.page.lock().unwrap();
+        let n = p.as_ref().map_or(0, |x| x.1) + 1;
+        *p = Some((page.to_string(), n));
     }
 }
 
@@ -163,6 +173,8 @@ struct Engine {
     out: Option<strata_mxl::AudioWriter>,
     /// Le dernier essai d'ouvrir le flux MXL, sans succès.
     tried: Option<Instant>,
+    /// Les cartouches dites prêtes : (page, case, cartouche).
+    armed: Vec<(String, usize, String)>,
 }
 
 impl Engine {
@@ -241,8 +253,7 @@ impl Engine {
             };
             while at < now + LEAD {
                 let app = self.app.clone();
-                self.mix
-                    .render(&mut buf, &mut |prev| app.spec_after(&prev.page, prev.slot));
+                self.mix.render(&mut buf, &mut |prev| app.spec_after(prev));
                 if let Some(w) = self.out.as_mut() {
                     if let Err(e) = w.write_interleaved(&buf) {
                         tracing::warn!("MXL {}: {e}", self.flow);
@@ -253,6 +264,7 @@ impl Engine {
                 at += BLOCK as u64;
             }
             written = Some(at);
+            self.journal();
             if shown.elapsed() >= Duration::from_millis(20) {
                 shown = Instant::now();
                 let mut s = self.status.lock().unwrap();
@@ -262,10 +274,8 @@ impl Engine {
                     .mix
                     .cued()
                     .into_iter()
-                    .filter_map(|(p, slot)| {
-                        let next = self.app.pages.get(&p)?.after(slot)?.slot;
-                        Some((p, next))
-                    })
+                    .filter_map(|(p, slot)| self.app.pages.chain(&p, slot))
+                    .chain(self.armed.iter().map(|(p, slot, _)| (p.clone(), *slot)))
                     .collect();
                 s.peak = self.meter.peak_db().map(round);
                 s.hold = self.meter.hold_db().map(round);
@@ -278,17 +288,63 @@ impl Engine {
         tracing::info!("{} stopped", self.flow);
     }
 
+    /// Les cartouches finies, notées au journal de diffusion.
+    fn journal(&mut self) {
+        for p in self.mix.take_ended() {
+            let page_name = self
+                .app
+                .pages
+                .get(&p.page)
+                .map(|x| x.name)
+                .unwrap_or_default();
+            self.app.journal.add(Entry {
+                at: p.started,
+                room: self.room.clone(),
+                page: p.page,
+                page_name,
+                slot: p.slot,
+                cart: p.cart,
+                name: p.name,
+                dur_ms: p.played_ms,
+                station: p.who.station,
+                user: p.who.user,
+                by: p.who.by,
+            });
+        }
+    }
+
     fn command(&mut self, c: Cmd) {
         match c {
             Cmd::Toggle(s) => {
+                self.armed.retain(|a| a.2 != s.cart);
                 self.mix.toggle(*s);
             }
+            Cmd::Play(s) => {
+                self.armed.retain(|a| a.2 != s.cart);
+                self.mix.start(*s);
+            }
+            Cmd::Cue(page, slot, cart) => {
+                if !self.armed.iter().any(|a| a.2 == cart) {
+                    self.armed.push((page, slot, cart));
+                }
+            }
+            Cmd::StopCart(cart) => {
+                self.armed.retain(|a| a.2 != cart);
+                self.mix.stop_cart(&cart);
+            }
+            Cmd::PauseCart(cart) => self.mix.pause_cart(&cart),
+            Cmd::FadeCart(cart, ms) => self.mix.fade_cart(&cart, ms),
+            Cmd::LoopCart(cart, on) => self.mix.loop_cart(&cart, on),
             Cmd::Stop(id) => self.mix.stop(id),
             Cmd::Fade(id) => self.mix.fade(id),
+            Cmd::Pause(id, on) => self.mix.pause(id, on),
             Cmd::Loop(id, on) => self.mix.set_loop(id, on),
             Cmd::Fader(id, db) => self.mix.set_fader(id, db),
-            Cmd::StopAll => self.mix.stop_all(),
-            Cmd::FadeAll => self.mix.fade_all(),
+            Cmd::StopAll => {
+                self.armed.clear();
+                self.mix.stop_all();
+            }
+            Cmd::FadeAll(ms) => self.mix.fade_all(ms),
             Cmd::Conf(c) => self.apply(c),
             Cmd::Quit => {}
         }

@@ -5,27 +5,38 @@ ou d'une touche, mixés par le serveur et envoyés vers une sortie du Core (ST 2
 NDI, flux réseau), régie par régie.
 
 - **Cartouchier** : les pages de cartouches à gauche (leur nombre, un point rouge quand une des
-  leurs joue), la grille au centre (6 × 4, 8 × 5 ou 4 × 3), la lecture et la sortie de la régie à
-  droite. Chaque cartouche montre sa couleur, sa touche, son nom, sa forme d'onde, sa durée (le
-  compte à rebours pendant la lecture, l'avancée en aplat de sa couleur), ON ou PRÊT (la suivante
-  d'une cartouche « Suivante »), et ses icônes : boucle, fondu, suivante. Un clic la lance, un
-  autre l'arrête (avec son fondu de sortie). **Modifier** : un clic la règle, on la glisse sur une
-  autre case (échange). Clic droit : Régler, Retirer. Une case vide : « + ».
+  leurs joue, un cadenas sous le verrou antenne), la grille au centre (6 × 4, 8 × 5 ou 4 × 3), la
+  lecture et la sortie de la régie à droite. Chaque cartouche montre sa couleur, sa touche, son
+  nom, sa forme d'onde, sa durée (le compte à rebours pendant la lecture, l'avancée en aplat de sa
+  couleur), ON, PAUSE ou PRÊT (celle qui part à la fin d'une autre, ou dite prête par l'API), le
+  casque, et **LOOP / STOP** : sa fin, choisie sans la lancer et gardée avec elle. Un clic la
+  lance ; pendant sa lecture, un clic l'arrête (avec son fondu de sortie), la relance ou la met en
+  pause, selon son réglage. **Modifier** : un clic la règle, on la glisse sur une autre case
+  (échange). Clic droit : Régler, Retirer. Une case vide : « + ».
+- **Casque** : le bouton casque d'une cartouche l'écoute sur ce poste seulement (le son sort par
+  le navigateur, jamais vers l'antenne), une à la fois ; en haut, la cartouche écoutée, le volume
+  du casque et CLEAR SOLO.
+- **Verrou antenne** (le cadenas d'une page) : ses cartouches ne se modifient plus (ni réglage, ni
+  déplacement, ni retrait, ni la page elle-même) ; elles se lancent toujours, LOOP / STOP compris.
 - **Réglage d'une cartouche** : le fichier, le début et la fin (poignées sur la forme d'onde), les
-  fondus d'entrée et de sortie, le niveau, ce qui se passe à la fin (Stop, Boucle, Suivante : la
-  prochaine cartouche de la page part à l'échantillon près), la touche, la couleur ; l'écoute dans
-  le navigateur.
+  fondus d'entrée et de sortie (ms), le gain (dB), ce que fait un clic pendant la lecture
+  (Arrêter, Relancer, Pause), la fin (STOP, LOOP), la cartouche lancée à sa fin (la suivante de la
+  page, ou n'importe laquelle : elle part à l'échantillon près), la touche, la couleur ; l'écoute
+  dans le navigateur.
 - **Bibliothèque** : les sons importés, à la place des pages, à glisser sur une cartouche (une case
   vide en fait une nouvelle, une cartouche change de son). Importer (ou glisser des fichiers sur la
   liste ou sur une case) : tout ce que lit ffmpeg (WAV, MP3, AAC, FLAC, AIFF, Ogg…), transcodé en
   WAV stéréo 48 kHz. Clic droit : Renommer, Supprimer ; ▸ écoute dans le navigateur.
 - **En lecture** : chaque cartouche qui joue (son compte à rebours, rouge dans les 10 dernières
   secondes), sa forme d'onde, la boucle (coupée : elle finit ce tour), le fondu (le sien, sinon
-  2 s), son fader, stop.
-- **Sortie** : la destination de la régie (celles de la régie dans Production › Régies, sinon
-  toutes celles permises), **Superposer** ou **Une à la fois** (une cartouche lancée arrête les
-  autres avec leur fondu), les vumètres L / R (crête, tenue 2 s), la sonie à court terme (LUFS,
-  BS.1770, 3 s) et la crête vraie (dBTP, ×4), le master. **Fondu tout**, **Stop tout**.
+  2 s), pause, son fader, stop.
+- **Sortie** : **Superposer** ou **Une à la fois** (une cartouche lancée arrête les autres avec
+  leur fondu), les vumètres L / R (crête, tenue 2 s), la sonie à court terme (LUFS, BS.1770, 3 s)
+  et la crête vraie (dBTP, ×4), le master. **Fondu tout**, **Stop tout**. La destination se règle
+  dans le Core.
+- **Journal** : ce qui est passé à l'antenne (l'heure, la cartouche, sa page, ce qu'elle a joué,
+  la régie, le poste, la personne, ou API, OSC, enchaînement), sur un jour, 7 ou 30 jours ;
+  **CSV**. Gardé 90 jours (`journal.jsonl`).
 - **Temps réel** : tous les écrans voient l'état de chaque régie et les pages (WebSocket
   `/api/live`).
 
@@ -37,10 +48,31 @@ chiffres se lisent aussi sur la rangée du haut d'un clavier AZERTY et sur le pa
 
 ## Postes de travail
 
-Lancer, arrêter, fondre, les faders, le master, la lecture et la sortie d'une régie ne partent que
-d'un poste de travail de cette régie (déclaré dans Core › Régies, `X-Strata-Station-Rooms`), avec
-le droit *Lancer les cartouches*. Ailleurs on prépare (pages, cartouches, bibliothèque) avec le
-droit *Modifier les pages et la bibliothèque*.
+La régie est celle du poste de travail (déclaré dans *Production › Régies* du Core,
+`X-Strata-Station-Rooms`), dont le nom est montré en haut. Lancer, arrêter, fondre, mettre en
+pause, les faders, le master et la lecture d'une régie ne partent que d'un poste de cette régie,
+avec le droit *Lancer les cartouches* (le serveur refuse le reste). Hors poste, **Préparation** :
+on prépare (pages, cartouches, bibliothèque, avec le droit *Modifier les pages et la
+bibliothèque*), on écoute au casque, rien ne part à l'antenne. L'API et OSC n'y sont pas soumis.
+
+## API d'automatisation
+
+Pour Bitfocus Companion, un Stream Deck ou un automate, sans session : chaque appel porte la clé de
+*Réglages › Sound › API* (`Authorization: Bearer <clé>`, ou `?key=<clé>`). `{page}` : son
+identifiant (`journal-20h`, tiré de son nom à sa création), son numéro ou son nom ; `{case}` : son
+numéro (1 : en haut à gauche), sa touche (`F1`) ou l'identifiant de la cartouche. `?room=<régie>`
+choisit la régie, sinon la première. POST (ou GET) :
+
+- `/api/carts/{page}/{case}/play` (ou reprise), `stop`, `toggle` (un clic), `cue` (PRÊT), `pause`
+  (ou reprise), `end?mode=loop|stop`, `fade?ms=2000` ;
+- `/api/stop-all`, `/api/fade-all?ms=2000`, `/api/pages/{page}/select` (la page montrée sur les
+  écrans de la régie) ;
+- `GET /api/state`, `GET /api/pages`, `GET /api/events` (WebSocket : l'état à chaque changement).
+
+**OSC** (UDP, fermé par défaut ; ouvert et son port dans *Réglages › Sound › API*, sans clé) : les
+mêmes commandes, `/carts/{page}/{case}/play`, `…/end "loop"`, `…/fade 2000`, `/stop-all`,
+`/fade-all`, `/pages/{page}/select`, `/rooms/{régie}/…` pour une autre régie. Un premier argument
+à 0 est ignoré (bouton relâché). C'est aussi l'entrée des GPI, par un boîtier GPI vers OSC ou HTTP.
 
 ## Le mixage
 
@@ -52,7 +84,10 @@ au-delà de 0 dBFS.
 
 ## Réglages (dans le Core)
 
-- *Production › Régies* : les sorties de Sound de chaque régie. Sans régie, une seule, « Régie ».
+- *Production › Régies* : les sorties de Sound de chaque régie, et ses postes. Sans régie, une
+  seule, « Régie ».
+- *Réglages › Sound › Sortie* : la destination du son de chaque régie (une de ses sorties).
+- *Réglages › Sound › API* : la clé, les adresses à copier, OSC.
 - *Réglages › Sound › Accès* : les sorties que Sound peut utiliser ; les droits.
 - *Réglages › Sound › Stockage* : le dossier des sons.
 
@@ -61,7 +96,9 @@ au-delà de 0 dBFS.
 - Identifiant `sound`, port 8106, release `sound-<version>-linux-x86_64.tar.gz`.
 - ffmpeg du système (ou `STRATA_FFMPEG`) pour l'import.
 - Les sons dans `STRATA_STORAGE_SOUNDS` ; les pages (`pages.json`), la bibliothèque
-  (`sounds.json`) et la sortie de chaque régie (`buses.json`) dans `STRATA_APP_DATA`.
+  (`sounds.json`), la sortie de chaque régie (`buses.json`), les réglages (`settings.json`) et le
+  journal (`journal.jsonl`) dans `STRATA_APP_DATA`.
+- `[relay] public` : les adresses de l'API d'automatisation (gardées par la clé).
 
 ## Développer
 

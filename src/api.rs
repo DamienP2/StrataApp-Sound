@@ -1,6 +1,7 @@
-//! L'API de l'interface : les pages et leurs cartouches, la bibliothèque, ce que fait chaque
-//! régie (lancer, arrêter, fondre, sa sortie), et le WebSocket qui montre tout cela à tous en
-//! temps réel.
+//! L'API de l'interface : les pages et leurs cartouches (`/api/ui/pages`), la bibliothèque, ce
+//! que fait chaque régie (lancer, arrêter, fondre, sa lecture, son master), le journal de
+//! diffusion, et le WebSocket qui montre tout cela à tous en temps réel. Ce qui part à l'antenne
+//! n'est permis qu'avec le droit, depuis un poste de la régie ; ailleurs on prépare.
 use axum::{
     body::Body,
     extract::{
@@ -21,7 +22,8 @@ use tokio::io::AsyncWriteExt;
 use crate::{
     blocking,
     bus::{self, Cmd},
-    mixer::Mode,
+    control,
+    mixer::{End, Mode},
     pages::{self, Cart, Page, LAYOUTS},
     user::User,
     ApiResult, App,
@@ -30,15 +32,16 @@ use crate::{
 pub fn routes() -> Router<Arc<App>> {
     Router::new()
         .route("/api/live", get(live))
-        .route("/api/state", get(state))
-        .route("/api/destinations", get(destinations))
-        .route("/api/pages", post(new_page))
-        .route("/api/pages/{id}", put(edit_page).delete(delete_page))
+        .route("/api/journal", get(journal))
+        .route("/api/ui/pages", post(new_page))
+        .route("/api/ui/pages/{id}", put(edit_page).delete(delete_page))
+        .route("/api/ui/pages/{id}/lock", put(lock_page))
         .route(
-            "/api/pages/{id}/carts/{slot}",
+            "/api/ui/pages/{id}/carts/{slot}",
             put(put_cart).delete(delete_cart),
         )
-        .route("/api/pages/{id}/swap", post(swap))
+        .route("/api/ui/pages/{id}/carts/{slot}/end", put(cart_end))
+        .route("/api/ui/pages/{id}/swap", post(swap))
         .route(
             "/api/sounds",
             get(sounds).post(upload).layer(DefaultBodyLimit::disable()),
@@ -87,6 +90,8 @@ fn need_air(s: &App, me: &User, room: &str) -> ApiResult<Arc<bus::Bus>> {
 fn err(e: String) -> (StatusCode, String) {
     let code = if e.starts_with("no such") {
         StatusCode::NOT_FOUND
+    } else if e == "this page is locked" {
+        StatusCode::CONFLICT
     } else {
         StatusCode::BAD_REQUEST
     };
@@ -122,10 +127,6 @@ fn msg(s: &App, lib: bool, live: bool) -> Msg {
 
 fn text(m: &Msg) -> String {
     serde_json::to_string(m).unwrap_or_default()
-}
-
-async fn state(State(s): State<Arc<App>>, _me: User) -> Json<Msg> {
-    Json(msg(&s, true, true))
 }
 
 /// Le temps réel : les pages et la bibliothèque à chaque changement, les régies 25 fois par
@@ -168,33 +169,6 @@ async fn push(s: Arc<App>, sock: WebSocket) {
     }
 }
 
-/// Les sorties que Sound peut utiliser, avec la régie de chacune.
-async fn destinations(State(s): State<Arc<App>>, _me: User) -> ApiResult<Json<Value>> {
-    let s2 = s.clone();
-    let l = blocking(move || s2.core.destinations())
-        .await?
-        .map_err(|e| bad(StatusCode::BAD_GATEWAY, e))?;
-    let set = s.settings();
-    let v: Vec<Value> = l
-        .iter()
-        .filter_map(|d| {
-            let id = d["id"].as_str()?;
-            let room = set
-                .rooms
-                .iter()
-                .find(|r| r.items.iter().any(|i| i == id))
-                .map(|r| r.name.clone());
-            Some(json!({
-                "id": id,
-                "name": d["name"].as_str().unwrap_or(id),
-                "kind": crate::strata::kind_label(d["kind"].as_str().unwrap_or("")),
-                "room": room,
-            }))
-        })
-        .collect();
-    Ok(Json(json!({ "destinations": v })))
-}
-
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 struct PageBody {
@@ -217,16 +191,18 @@ async fn new_page(
     Json(b): Json<PageBody>,
 ) -> ApiResult<Json<Page>> {
     need(&s, &me, "sound.edit")?;
-    let p = Page {
-        id: pages::new_id(),
-        name: page_name(b.name.as_deref().unwrap_or(""))?,
-        ..Page::default()
-    };
-    let out = p.clone();
-    s.pages
+    let name = page_name(b.name.as_deref().unwrap_or(""))?;
+    let out = s
+        .pages
         .update(|l| {
-            l.push(p);
-            Ok(())
+            let taken: Vec<&str> = l.iter().map(|p| p.id.as_str()).collect();
+            let p = Page {
+                id: pages::page_id(&name, &taken),
+                name,
+                ..Page::default()
+            };
+            l.push(p.clone());
+            Ok(p)
         })
         .map_err(err)?;
     s.touch();
@@ -247,6 +223,7 @@ async fn edit_page(
     let p = s
         .pages
         .edit(&id, |p| {
+            p.editable()?;
             if let Some(n) = name {
                 p.name = n;
             }
@@ -269,10 +246,11 @@ async fn delete_page(
     s.pages
         .update(|l| {
             let k = l.iter().position(|p| p.id == id).ok_or("no such page")?;
+            l[k].editable()?;
             l.remove(k);
             if l.is_empty() {
                 l.push(Page {
-                    id: pages::new_id(),
+                    id: "page-1".into(),
                     name: "Page 1".into(),
                     ..Page::default()
                 });
@@ -292,6 +270,10 @@ async fn put_cart(
 ) -> ApiResult<Json<Cart>> {
     need(&s, &me, "sound.edit")?;
     c.slot = slot;
+    let then = c.then.trim();
+    if !then.is_empty() && then != "next" && s.pages.find_cart(then).is_none() {
+        return Err(bad(StatusCode::BAD_REQUEST, "no such cart"));
+    }
     if !c.sound.is_empty() {
         let snd = s
             .lib
@@ -306,7 +288,10 @@ async fn put_cart(
     }
     let out = s
         .pages
-        .edit(&id, |p| p.put(c, pages::new_id))
+        .edit(&id, |p| {
+            p.editable()?;
+            p.put(c, pages::new_id)
+        })
         .map_err(err)?;
     s.touch();
     Ok(Json(out))
@@ -320,6 +305,7 @@ async fn delete_cart(
     need(&s, &me, "sound.edit")?;
     s.pages
         .edit(&id, |p| {
+            p.editable()?;
             p.carts.retain(|c| c.slot != slot);
             Ok(())
         })
@@ -341,9 +327,89 @@ async fn swap(
     Json(b): Json<SwapBody>,
 ) -> ApiResult<StatusCode> {
     need(&s, &me, "sound.edit")?;
-    s.pages.edit(&id, |p| p.swap(b.a, b.b)).map_err(err)?;
+    s.pages
+        .edit(&id, |p| {
+            p.editable()?;
+            p.swap(b.a, b.b)
+        })
+        .map_err(err)?;
     s.touch();
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Exploiter ou préparer : poser le verrou antenne, choisir LOOP ou STOP.
+fn need_use(s: &App, me: &User) -> ApiResult<()> {
+    if s.can(me, "sound.play") || s.can(me, "sound.edit") {
+        Ok(())
+    } else {
+        Err(bad(StatusCode::FORBIDDEN, "you are not allowed to do this"))
+    }
+}
+
+#[derive(Deserialize)]
+struct LockBody {
+    locked: bool,
+}
+
+/// Le verrou antenne d'une page.
+async fn lock_page(
+    State(s): State<Arc<App>>,
+    UrlPath(id): UrlPath<String>,
+    me: User,
+    Json(b): Json<LockBody>,
+) -> ApiResult<StatusCode> {
+    need_use(&s, &me)?;
+    s.pages
+        .edit(&id, |p| {
+            p.locked = b.locked;
+            Ok(())
+        })
+        .map_err(err)?;
+    tracing::info!("page {id} locked: {} by {}", b.locked, me.name);
+    s.touch();
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct EndBody {
+    end: End,
+}
+
+/// LOOP ou STOP d'une cartouche, sans la lancer (permis sous le verrou antenne).
+async fn cart_end(
+    State(s): State<Arc<App>>,
+    UrlPath((id, slot)): UrlPath<(String, usize)>,
+    me: User,
+    Json(b): Json<EndBody>,
+) -> ApiResult<StatusCode> {
+    need_use(&s, &me)?;
+    if b.end == End::Next {
+        return Err(bad(StatusCode::BAD_REQUEST, "loop or stop"));
+    }
+    control::set_end(&s, &id, slot, b.end).map_err(err)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct JournalQuery {
+    from: u64,
+    to: Option<u64>,
+    limit: Option<usize>,
+}
+
+/// Le journal de diffusion (les plus récentes d'abord).
+async fn journal(
+    State(s): State<Arc<App>>,
+    _me: User,
+    Query(q): Query<JournalQuery>,
+) -> Json<Value> {
+    let l = s.journal.list(
+        q.from,
+        q.to.unwrap_or(u64::MAX),
+        q.limit.unwrap_or(2000).min(20_000),
+    );
+    Json(json!({ "entries": l }))
 }
 
 async fn sounds(State(s): State<Arc<App>>, _me: User) -> Json<Value> {
@@ -469,12 +535,12 @@ async fn sound_audio(
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 struct RoomBody {
-    output: Option<String>,
     mode: Option<Mode>,
     master_db: Option<f32>,
 }
 
-/// La sortie d'une régie, sa lecture (superposer, une à la fois), son master.
+/// La lecture d'une régie (superposer, une à la fois), son master. Sa sortie se règle dans le
+/// Core (*Réglages › Sound › Sortie*).
 async fn set_room(
     State(s): State<Arc<App>>,
     UrlPath(room): UrlPath<String>,
@@ -483,9 +549,6 @@ async fn set_room(
 ) -> ApiResult<StatusCode> {
     need_air(&s, &me, &room)?;
     let mut c = s.conf(&room);
-    if let Some(o) = b.output {
-        c.output = o.trim().to_string();
-    }
     if let Some(m) = b.mode {
         c.mode = m;
     }
@@ -513,7 +576,7 @@ async fn play(
     Json(b): Json<PlayBody>,
 ) -> ApiResult<StatusCode> {
     let bus = need_air(&s, &me, &room)?;
-    let spec = s.spec(&b.page, b.slot).map_err(err)?;
+    let spec = s.spec(&b.page, b.slot, s.who(&me)).map_err(err)?;
     bus.send(Cmd::Toggle(Box::new(spec)));
     Ok(StatusCode::NO_CONTENT)
 }
@@ -521,6 +584,8 @@ async fn play(
 #[derive(Deserialize)]
 struct AllBody {
     cmd: String,
+    #[serde(default)]
+    ms: Option<u64>,
 }
 
 /// Fondu tout, stop tout.
@@ -533,7 +598,7 @@ async fn all(
     let bus = need_air(&s, &me, &room)?;
     bus.send(match b.cmd.as_str() {
         "stop" => Cmd::StopAll,
-        "fade" => Cmd::FadeAll,
+        "fade" => Cmd::FadeAll(b.ms),
         _ => return Err(bad(StatusCode::BAD_REQUEST, "unknown command")),
     });
     Ok(StatusCode::NO_CONTENT)
@@ -549,7 +614,7 @@ struct DeckBody {
     db: f32,
 }
 
-/// Une cartouche qui joue : stop, fondu, boucle, fader.
+/// Une cartouche qui joue : stop, fondu, pause, boucle, fader.
 async fn deck(
     State(s): State<Arc<App>>,
     UrlPath((room, id)): UrlPath<(String, u64)>,
@@ -560,6 +625,7 @@ async fn deck(
     bus.send(match b.cmd.as_str() {
         "stop" => Cmd::Stop(id),
         "fade" => Cmd::Fade(id),
+        "pause" => Cmd::Pause(id, b.on),
         "loop" => Cmd::Loop(id, b.on),
         "fader" if b.db.is_finite() => Cmd::Fader(id, b.db),
         _ => return Err(bad(StatusCode::BAD_REQUEST, "unknown command")),

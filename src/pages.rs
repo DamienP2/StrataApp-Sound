@@ -1,13 +1,15 @@
-//! Les pages de cartouches (`pages.json`) : chacune sa grille (6 × 4, 8 × 5 ou 4 × 3) et ses
-//! cartouches, rangées par case. Une cartouche : un son de la bibliothèque, son début et sa fin,
-//! ses fondus, son niveau, sa fin (Stop, Boucle, Suivante), sa touche et sa couleur.
+//! Les pages de cartouches (`pages.json`) : chacune sa grille (6 × 4, 8 × 5 ou 4 × 3), son verrou
+//! antenne et ses cartouches, rangées par case. Une cartouche : un son de la bibliothèque, son
+//! début et sa fin, ses fondus, son gain, sa fin (STOP, LOOP), la cartouche qu'elle lance à sa fin,
+//! ce que fait un clic pendant sa lecture, sa touche et sa couleur. Une page a un identifiant
+//! lisible, tiré de son nom à sa création (« journal-20h »), qui ne change plus.
 use serde::{Deserialize, Serialize};
 use std::{
     path::{Path, PathBuf},
     sync::Mutex,
 };
 
-use crate::mixer::End;
+use crate::mixer::{Click, End};
 
 /// Les grilles.
 pub const LAYOUTS: [&str; 3] = ["6x4", "8x5", "4x3"];
@@ -39,8 +41,14 @@ pub struct Cart {
     pub end_ms: Option<u64>,
     pub fade_in_ms: u64,
     pub fade_out_ms: u64,
+    /// Le gain (dB).
     pub level_db: f32,
     pub end: End,
+    /// Ce que fait un clic pendant sa lecture.
+    pub click: Click,
+    /// La cartouche lancée à sa fin : vide (aucune), `next` (la suivante de la page) ou
+    /// l'identifiant d'une cartouche.
+    pub then: String,
 }
 
 impl Default for Cart {
@@ -58,6 +66,20 @@ impl Default for Cart {
             fade_out_ms: 0,
             level_db: 0.0,
             end: End::Stop,
+            click: Click::Stop,
+            then: String::new(),
+        }
+    }
+}
+
+impl Cart {
+    /// L'ancienne fin « Suivante » : STOP, enchaînée sur la suivante.
+    pub fn normalize(&mut self) {
+        if self.end == End::Next {
+            self.end = End::Stop;
+            if self.then.is_empty() {
+                self.then = "next".into();
+            }
         }
     }
 }
@@ -68,6 +90,8 @@ pub struct Page {
     pub id: String,
     pub name: String,
     pub layout: String,
+    /// Le verrou antenne : ses cartouches ne se modifient plus (elles se lancent toujours).
+    pub locked: bool,
     pub carts: Vec<Cart>,
 }
 
@@ -77,6 +101,7 @@ impl Default for Page {
             id: String::new(),
             name: String::new(),
             layout: LAYOUTS[0].into(),
+            locked: false,
             carts: Vec::new(),
         }
     }
@@ -91,6 +116,27 @@ impl Page {
 
     pub fn cart(&self, slot: usize) -> Option<&Cart> {
         self.carts.iter().find(|c| c.slot == slot)
+    }
+
+    /// Une cartouche désignée de dehors (API, OSC) : son numéro de case (1 : en haut à gauche),
+    /// sa touche (« F1 », « A ») ou son identifiant.
+    pub fn find(&self, sel: &str) -> Option<&Cart> {
+        let sel = sel.trim();
+        if let Ok(n) = sel.parse::<usize>() {
+            return n.checked_sub(1).and_then(|s| self.cart(s));
+        }
+        self.carts
+            .iter()
+            .find(|c| c.id == sel || (!c.key.is_empty() && c.key.eq_ignore_ascii_case(sel)))
+    }
+
+    /// Les cartouches modifiables (pas sous le verrou antenne).
+    pub fn editable(&self) -> Result<(), String> {
+        if self.locked {
+            Err("this page is locked".into())
+        } else {
+            Ok(())
+        }
     }
 
     /// La cartouche qui suit une case (la prochaine case remplie de la grille).
@@ -136,6 +182,8 @@ impl Page {
         }
         c.fade_in_ms = c.fade_in_ms.min(60_000);
         c.fade_out_ms = c.fade_out_ms.min(60_000);
+        c.normalize();
+        c.then = c.then.trim().to_string();
         if c.key == "auto" {
             c.key = was.map(|w| w.key).unwrap_or_default();
             if c.key.is_empty() {
@@ -186,17 +234,28 @@ impl Pages {
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default();
+        let before = list.clone();
+        readable_ids(&mut list);
+        for c in list.iter_mut().flat_map(|p| p.carts.iter_mut()) {
+            c.normalize();
+        }
         if list.is_empty() {
             list.push(Page {
-                id: new_id(),
+                id: "page-1".into(),
                 name: "Page 1".into(),
                 ..Page::default()
             });
         }
-        Pages {
+        let pages = Pages {
             file,
-            list: Mutex::new(list),
+            list: Mutex::new(list.clone()),
+        };
+        if list != before && !before.is_empty() {
+            if let Err(e) = pages.save(&list) {
+                tracing::warn!("pages: {e}");
+            }
         }
+        pages
     }
 
     pub fn list(&self) -> Vec<Page> {
@@ -210,6 +269,46 @@ impl Pages {
             .iter()
             .find(|p| p.id == id)
             .cloned()
+    }
+
+    /// Une page désignée de dehors (API, OSC) : son identifiant, son numéro (1 : la première) ou
+    /// son nom.
+    pub fn resolve(&self, sel: &str) -> Option<Page> {
+        let sel = sel.trim();
+        let l = self.list.lock().unwrap();
+        l.iter()
+            .find(|p| p.id == sel)
+            .or_else(|| {
+                sel.parse::<usize>()
+                    .ok()
+                    .and_then(|n| n.checked_sub(1))
+                    .and_then(|n| l.get(n))
+            })
+            .or_else(|| l.iter().find(|p| slug(&p.name) == slug(sel)))
+            .cloned()
+    }
+
+    /// Une cartouche par son identifiant, et sa page.
+    pub fn find_cart(&self, id: &str) -> Option<(Page, Cart)> {
+        let l = self.list.lock().unwrap();
+        l.iter().find_map(|p| {
+            let c = p.carts.iter().find(|c| c.id == id)?;
+            Some((p.clone(), c.clone()))
+        })
+    }
+
+    /// La cartouche que lance celle d'une case à sa fin : (page, case).
+    pub fn chain(&self, page: &str, slot: usize) -> Option<(String, usize)> {
+        let p = self.get(page)?;
+        let c = p.cart(slot)?;
+        match c.then.as_str() {
+            "" => None,
+            "next" => p.after(slot).map(|n| (p.id.clone(), n.slot)),
+            id => {
+                let (p, c) = self.find_cart(id)?;
+                (c.slot < p.slots() && !c.sound.is_empty()).then_some((p.id, c.slot))
+            }
+        }
     }
 
     fn save(&self, l: &[Page]) -> Result<(), String> {
@@ -242,6 +341,75 @@ impl Pages {
             let p = l.iter_mut().find(|p| p.id == id).ok_or("no such page")?;
             f(p)
         })
+    }
+}
+
+/// Un nom en minuscules sans accents, des tirets entre les mots (« Journal 20h » → `journal-20h`) ;
+/// vide s'il n'y a ni lettre ni chiffre.
+pub fn slug(name: &str) -> String {
+    let mut s = String::new();
+    for c in name.chars() {
+        let c = match c {
+            'à' | 'â' | 'ä' | 'À' | 'Â' | 'Ä' => 'a',
+            'é' | 'è' | 'ê' | 'ë' | 'É' | 'È' | 'Ê' | 'Ë' => 'e',
+            'î' | 'ï' | 'Î' | 'Ï' => 'i',
+            'ô' | 'ö' | 'Ô' | 'Ö' => 'o',
+            'ù' | 'û' | 'ü' | 'Ù' | 'Û' | 'Ü' => 'u',
+            'ç' | 'Ç' => 'c',
+            c => c.to_ascii_lowercase(),
+        };
+        if c.is_ascii_alphanumeric() {
+            s.push(c);
+        } else if !s.is_empty() && !s.ends_with('-') {
+            s.push('-');
+        }
+    }
+    s.trim_end_matches('-').to_string()
+}
+
+/// L'identifiant d'une nouvelle page : tiré de son nom, différent de ceux déjà pris.
+pub fn page_id(name: &str, taken: &[&str]) -> String {
+    let mut base: String = slug(name).chars().take(40).collect();
+    base = base.trim_end_matches('-').to_string();
+    if base.is_empty() || base.parse::<usize>().is_ok() {
+        base = format!("page-{base}").trim_end_matches('-').to_string();
+    }
+    let mut id = base.clone();
+    let mut k = 2;
+    while taken.contains(&id.as_str()) {
+        id = format!("{base}-{k}");
+        k += 1;
+    }
+    id
+}
+
+/// Un identifiant fait par `new_id` (une heure de 2020 à 2100 en base 36) ?
+fn is_generated(id: &str) -> bool {
+    let mut v: u128 = 0;
+    for c in id.chars() {
+        let Some(d) = c.to_digit(36).filter(|_| !c.is_ascii_uppercase()) else {
+            return false;
+        };
+        v = v.saturating_mul(36).saturating_add(d as u128);
+    }
+    let us = v / 64;
+    (1_577_836_800_000_000..4_102_444_800_000_000).contains(&us)
+}
+
+/// Les pages d'avant 0.2 (identifiants faits par `new_id`) prennent un identifiant lisible.
+fn readable_ids(list: &mut [Page]) {
+    let mut taken: Vec<String> = list
+        .iter()
+        .filter(|p| !is_generated(&p.id))
+        .map(|p| p.id.clone())
+        .collect();
+    for p in list.iter_mut().filter(|p| is_generated(&p.id)) {
+        let id = page_id(
+            &p.name,
+            &taken.iter().map(String::as_str).collect::<Vec<_>>(),
+        );
+        taken.push(id.clone());
+        p.id = id;
     }
 }
 
@@ -309,5 +477,71 @@ mod tests {
         bad.end_ms = Some(200);
         let x = p.put(bad, new_id).unwrap();
         assert_eq!((x.level_db, x.color.as_str(), x.end_ms), (12.0, "b", None));
+        // Désignées de dehors : numéro de case (1 : la première), touche, identifiant.
+        assert_eq!(p.find("8").unwrap().id, a.id);
+        assert_eq!(p.find("f2").unwrap().id, b.id);
+        assert_eq!(p.find(&c.id).unwrap().slot, 5);
+        assert!(p.find("0").is_none() && p.find("Z").is_none());
+        // L'ancienne « Suivante » : STOP enchaînée sur la suivante.
+        let mut old = cart(9, "");
+        old.end = End::Next;
+        let x = p.put(old, new_id).unwrap();
+        assert_eq!((x.end, x.then.as_str()), (End::Stop, "next"));
+        p.locked = true;
+        assert!(p.editable().is_err());
+    }
+
+    #[test]
+    fn ids_and_chains() {
+        assert_eq!(slug("Journal 20h"), "journal-20h");
+        assert_eq!(slug("  Élections / Sport "), "elections-sport");
+        assert_eq!(page_id("Journal 20h", &["journal-20h"]), "journal-20h-2");
+        assert_eq!(page_id("…", &[]), "page");
+        assert_eq!(page_id("2", &[]), "page-2");
+        assert!(is_generated(&new_id()));
+        assert!(!is_generated("journal-20h") && !is_generated("sport"));
+        let dir = std::env::temp_dir().join(format!("sound-pages-{}", new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut a = Page {
+            id: new_id(),
+            name: "Journal 20h".into(),
+            ..Page::default()
+        };
+        let mut x = cart(0, "F1");
+        x.end = End::Next;
+        a.put(x, || "c1".into()).unwrap();
+        a.put(cart(2, "F2"), || "c2".into()).unwrap();
+        let mut y = cart(3, "F3");
+        y.then = "c9".into();
+        a.put(y, || "c3".into()).unwrap();
+        let mut b = Page {
+            id: "beds".into(),
+            name: "Beds".into(),
+            ..Page::default()
+        };
+        b.put(cart(4, ""), || "c9".into()).unwrap();
+        std::fs::write(
+            dir.join("pages.json"),
+            serde_json::to_vec(&vec![a, b]).unwrap(),
+        )
+        .unwrap();
+        // Relue : un identifiant lisible, gardé ; l'ancienne « Suivante » enchaînée.
+        let pages = Pages::open(&dir);
+        let l = pages.list();
+        assert_eq!(
+            (l[0].id.as_str(), l[1].id.as_str()),
+            ("journal-20h", "beds")
+        );
+        assert_eq!(Pages::open(&dir).list(), l);
+        assert_eq!(
+            pages.chain("journal-20h", 0),
+            Some(("journal-20h".into(), 2))
+        );
+        assert_eq!(pages.chain("journal-20h", 2), None);
+        assert_eq!(pages.chain("journal-20h", 3), Some(("beds".into(), 4)));
+        assert_eq!(pages.resolve("2").unwrap().id, "beds");
+        assert_eq!(pages.resolve("Journal 20H").unwrap().id, "journal-20h");
+        assert!(pages.resolve("3").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
