@@ -14,6 +14,7 @@ command = "bin/strata-sound"
 
 [outputs]
 name = "Sorties"
+audio = true
 
 # L'API d'automatisation : sans session, gardée par la clé de Sound (Réglages › Sound › API).
 [relay]
