@@ -1,6 +1,6 @@
-//! Ce que Sound dit au Core : ses réglages (`GET/PUT /strata/settings` : les sorties de chaque
-//! régie, montrées dans Production › Régies ; la destination du son de chaque régie ; l'API
-//! d'automatisation et OSC) et le Core qui dit que ses réglages pour Sound ont changé.
+//! Ce que Sound dit au Core : ses réglages (`GET/PUT /strata/settings` : ses régies, reçues de
+//! Production › Régies ; l'API d'automatisation et OSC), ses régies à qui le Core donne leurs
+//! sorties (`/strata/outputs`) et le Core qui dit que ses réglages pour Sound ont changé.
 use axum::{
     extract::State,
     http::StatusCode,
@@ -11,29 +11,24 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use std::sync::Arc;
 
-use crate::{blocking, user::User, ApiResult, App, Room};
+use crate::{user::User, ApiResult, App, Room};
 
 pub fn routes() -> Router<Arc<App>> {
     Router::new()
         .route("/strata/settings", get(get_settings).put(put_settings))
         .route("/strata/changed", post(changed))
+        .route("/strata/outputs", get(outputs))
+}
+
+/// Les régies, à qui le Core donne leurs sorties (lues par le Core, depuis la machine).
+async fn outputs(State(s): State<Arc<App>>) -> Json<Value> {
+    Json(crate::dests::channels(&s))
 }
 
 async fn changed(State(s): State<Arc<App>>) -> StatusCode {
     s.core.forget();
     s.dests.poke();
     StatusCode::NO_CONTENT
-}
-
-/// Le nom d'un type de destination.
-pub fn kind_label(kind: &str) -> String {
-    match kind {
-        "sdi" => "SDI".into(),
-        "ndi" => "NDI".into(),
-        "2110" => "ST 2110".into(),
-        "stream" => "Stream".into(),
-        k => k.to_uppercase(),
-    }
 }
 
 /// L'adresse publique de Sound (`STRATA_APP_URL`), finie par `/`.
@@ -49,42 +44,9 @@ fn base_url() -> String {
     }
 }
 
-/// La clé d'un champ de sortie d'une régie.
-const OUTPUT: &str = "output:";
-
-fn doc(s: &App, fr: bool, dests: &[Value]) -> Value {
+fn doc(s: &App, fr: bool) -> Value {
     let w = |en: &'static str, f: &'static str| if fr { f } else { en };
     let set = s.settings();
-    // La destination du son de chaque régie : une de ses sorties (Production › Régies), sinon
-    // une de toutes celles permises.
-    let outputs: Vec<Value> = s
-        .rooms()
-        .iter()
-        .map(|room| {
-            let items = set
-                .rooms
-                .iter()
-                .find(|r| &r.name == room)
-                .map(|r| r.items.clone())
-                .unwrap_or_default();
-            let current = s.conf(room).output;
-            let mut options = vec![json!({ "value": "", "label": w("None", "Aucune") })];
-            for d in dests {
-                let Some(id) = d["id"].as_str() else {
-                    continue;
-                };
-                if items.is_empty() || items.iter().any(|i| i == id) {
-                    let label = d["name"].as_str().unwrap_or(id);
-                    let kind = kind_label(d["kind"].as_str().unwrap_or(""));
-                    options.push(json!({ "value": id, "label": label, "sub": kind }));
-                }
-            }
-            if !current.is_empty() && !options.iter().any(|o| o["value"] == current.as_str()) {
-                options.push(json!({ "value": current, "label": current }));
-            }
-            json!({ "key": format!("{OUTPUT}{room}"), "type": "select", "label": room, "value": current, "options": options })
-        })
-        .collect();
     let base = base_url();
     let page = s
         .pages
@@ -125,15 +87,6 @@ fn doc(s: &App, fr: bool, dests: &[Value]) -> Value {
         .iter()
         .map(|p| format!("{} : {}", p.id, p.name))
         .collect();
-    let options: Vec<Value> = dests
-        .iter()
-        .filter_map(|d| {
-            let id = d["id"].as_str()?;
-            let label = d["name"].as_str().unwrap_or(id);
-            let group = kind_label(d["kind"].as_str().unwrap_or(""));
-            Some(json!({ "value": id, "label": label, "group": group, "kind": "output" }))
-        })
-        .collect();
     json!({ "sections": [
         {
             "id": "rooms",
@@ -144,22 +97,8 @@ fn doc(s: &App, fr: bool, dests: &[Value]) -> Value {
                 "title": "Sound",
                 "icon": "radio",
                 "fields": [
-                    { "key": "rooms", "type": "sets", "label": "", "value": set.rooms, "options": options, "placeholder": w("Control room A", "Régie A") },
+                    { "key": "rooms", "type": "sets", "label": "", "value": set.rooms, "options": [], "placeholder": w("Control room A", "Régie A") },
                 ],
-            }],
-        },
-        {
-            "id": "output",
-            "name": w("Output", "Sortie"),
-            "icon": "radio",
-            "cards": [{
-                "title": w("Where the sound of each control room goes", "La destination du son de chaque régie"),
-                "icon": "radio",
-                "description": w(
-                    "The outputs of a control room (Production › Control rooms), otherwise all those Sound may use (Access).",
-                    "Les sorties de la régie (Production › Régies), sinon toutes celles que Sound peut utiliser (Accès).",
-                ),
-                "fields": outputs,
             }],
         },
         {
@@ -231,22 +170,9 @@ fn admin(me: &User) -> ApiResult<()> {
     }
 }
 
-async fn dests(s: &Arc<App>) -> Vec<Value> {
-    let s = s.clone();
-    blocking(move || {
-        s.core
-            .destinations()
-            .map(|l| l.to_vec())
-            .unwrap_or_default()
-    })
-    .await
-    .unwrap_or_default()
-}
-
 async fn get_settings(State(s): State<Arc<App>>, me: User) -> ApiResult<Json<Value>> {
     admin(&me)?;
-    let d = dests(&s).await;
-    Ok(Json(doc(&s, speaks_french(&me), &d)))
+    Ok(Json(doc(&s, speaks_french(&me))))
 }
 
 #[derive(Deserialize)]
@@ -263,7 +189,6 @@ async fn put_settings(
     admin(&me)?;
     let fail = |e: String| (StatusCode::BAD_REQUEST, json!({ "error": e }).to_string());
     let mut c = s.settings();
-    let mut outputs = Vec::new();
     for (k, v) in &b.values {
         match k.as_str() {
             "rooms" => {
@@ -279,34 +204,11 @@ async fn put_settings(
                     .unwrap_or(0);
                 c.osc_port = u16::try_from(p).unwrap_or(0);
             }
-            k => {
-                if let Some(room) = k.strip_prefix(OUTPUT) {
-                    let output = v.as_str().unwrap_or("").trim().to_string();
-                    outputs.push((room.to_string(), output));
-                }
-            }
+            _ => {}
         }
     }
     s.set_settings(c)
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    // Les sorties : d'abord celles qu'on quitte (une sortie peut passer d'une régie à l'autre).
-    outputs.sort_by_key(|(_, o)| !o.is_empty());
-    for (room, output) in outputs {
-        let mut conf = s.conf(&room);
-        conf.output = output;
-        let s2 = s.clone();
-        blocking(move || s2.set_conf(&room, conf))
-            .await?
-            .map_err(|e| {
-                fail(match e.as_str() {
-                    "this output is used by another control room" if speaks_french(&me) => {
-                        "Cette sortie est déjà celle d'une autre régie.".into()
-                    }
-                    _ => e,
-                })
-            })?;
-    }
     tracing::info!("settings changed by {} (in the Core)", me.name);
-    let d = dests(&s).await;
-    Ok(Json(doc(&s, speaks_french(&me), &d)))
+    Ok(Json(doc(&s, speaks_french(&me))))
 }

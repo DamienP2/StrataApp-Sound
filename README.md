@@ -78,17 +78,17 @@ mêmes commandes, `/carts/{page}/{case}/play`, `…/end "loop"`, `…/fade 2000`
 
 Un fil par régie : les cartouches qui jouent sont sommées en stéréo 48 kHz (float), par blocs de
 10 ms écrits 20 ms en avance dans le flux MXL de la régie (`sound/<régie>/audio`) ; le Core
-l'envoie vers la sortie choisie (`sound/<régie>` donné à la destination : son image est noire,
+l'envoie vers les sorties de la régie (`sound/<régie>` donné à la destination : son image est noire,
 son son est celui de la régie). Fondus linéaires, faders et master lissés sur le bloc, rien
 au-delà de 0 dBFS.
 
 ## Réglages (dans le Core)
 
-- *Production › Régies* : les sorties de Sound de chaque régie, et ses postes. Sans régie, une
-  seule, « Régie ».
-- *Réglages › Sound › Sortie* : la destination du son de chaque régie (une de ses sorties).
+- *Production › Régies* : les régies et leurs postes. Sans régie, une seule, « Régie ».
+- *Réglages › Sound › Sorties* : les sorties du son de chaque régie (un canal par régie,
+  `/strata/outputs`). Celle qu'une régie avait avant est reprise par le Core.
 - *Réglages › Sound › API* : la clé, les adresses à copier, OSC.
-- *Réglages › Sound › Accès* : les sorties que Sound peut utiliser ; les droits.
+- *Réglages › Sound › Accès* : les droits.
 - *Réglages › Sound › Stockage* : le dossier des sons.
 
 ## Le plugin dans le Core

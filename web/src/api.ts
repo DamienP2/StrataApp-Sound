@@ -33,7 +33,6 @@ const FR: Record<string, string> = {
   'you are not allowed to do this': 'Pas permis',
   'this computer is not a workstation of a control room': 'Ce poste n’est pas dans une régie',
   'this workstation is not in this control room': 'Ce poste n’est pas dans cette régie',
-  'this output is used by another control room': 'Sortie prise par une autre régie',
   'this cart has no sound': 'Cartouche sans son',
   'no such sound': 'Son introuvable',
   'no such page': 'Page introuvable',

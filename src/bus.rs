@@ -21,7 +21,8 @@ const LEAD: u64 = 2 * BLOCK as u64;
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Conf {
-    /// La destination du Core (vide : aucune).
+    /// La destination du Core d'avant les canaux (vide : aucune) : dite au Core, qui la reprend ;
+    /// les sorties de la régie se donnent maintenant dans le Core.
     pub output: String,
     pub mode: Mode,
     pub master_db: f32,
@@ -181,15 +182,16 @@ impl Engine {
     fn apply(&mut self, c: Conf) {
         self.mix.mode = c.mode;
         self.mix.master = mixer::gain(c.master_db);
-        if c.output.is_empty() {
-            self.out = None;
-        }
         self.conf = c;
     }
 
-    /// Le flux MXL, ouvert quand la régie a une sortie.
+    /// Le flux MXL, ouvert quand le Core a donné une sortie à la régie (fermé sinon).
     fn open(&mut self) -> Option<String> {
-        if self.conf.output.is_empty() || self.out.is_some() {
+        if !self.app.dests.has(&self.room) {
+            self.out = None;
+            return None;
+        }
+        if self.out.is_some() {
             return None;
         }
         if self

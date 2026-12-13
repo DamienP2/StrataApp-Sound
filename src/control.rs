@@ -312,7 +312,7 @@ fn rooms_view(s: &App) -> Vec<Value> {
             json!({
                 "id": bus::slug(&b.room),
                 "name": b.room,
-                "output": st.conf.output,
+                "output": s.dests.outputs_of(&b.room).into_iter().next().unwrap_or_default(),
                 "mode": st.conf.mode,
                 "page": st.page.map(|p| p.0),
                 "playing": playing,

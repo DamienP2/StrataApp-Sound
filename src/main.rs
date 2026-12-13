@@ -267,9 +267,6 @@ impl App {
         let b = self.bus(room).ok_or("no such control room")?;
         {
             let mut l = self.confs.lock().unwrap();
-            if !c.output.is_empty() && l.iter().any(|(r, x)| r != room && x.output == c.output) {
-                return Err("this output is used by another control room".into());
-            }
             l.insert(room.to_string(), c.clone());
             let file = self.data_dir.join("buses.json");
             let tmp = file.with_extension("json.tmp");
@@ -282,15 +279,23 @@ impl App {
         Ok(())
     }
 
-    /// La sortie de chaque régie qui en a une, et son flux.
-    pub fn outputs(&self) -> Vec<(String, String)> {
+    /// Chaque régie et sa sortie d'avant les canaux du Core (vide : aucune).
+    pub fn room_outputs(&self) -> Vec<(String, String)> {
         let confs = self.confs.lock().unwrap().clone();
+        self.rooms()
+            .into_iter()
+            .map(|r| {
+                let o = confs.get(&r).map(|c| c.output.clone()).unwrap_or_default();
+                (r, o)
+            })
+            .collect()
+    }
+
+    /// Le flux de chaque régie.
+    pub fn flows(&self) -> std::collections::HashMap<String, String> {
         self.buses()
             .iter()
-            .filter_map(|b| {
-                let o = confs.get(&b.room)?.output.clone();
-                (!o.is_empty()).then(|| (o, b.flow.clone()))
-            })
+            .map(|b| (b.room.clone(), b.flow.clone()))
             .collect()
     }
 
@@ -525,7 +530,7 @@ async fn main() {
         // MXL ouvert dès qu'une régie a une sortie (ici : le Core peut tarder à répondre).
         let a = app.clone();
         std::thread::spawn(move || loop {
-            if !a.outputs().is_empty() {
+            if a.rooms().iter().any(|r| a.dests.has(r)) {
                 a.mxl();
             }
             std::thread::sleep(std::time::Duration::from_secs(2));

@@ -7,7 +7,7 @@ access = "/strata/access"
 settings = "/strata/settings"
 
 [requires]
-core = ">=0.5.104, <1"
+core = ">=0.5.131, <1"
 
 [run]
 command = "bin/strata-sound"
@@ -15,6 +15,7 @@ command = "bin/strata-sound"
 [outputs]
 name = "Sorties"
 audio = true
+channels = "/strata/outputs"
 
 # L'API d'automatisation : sans session, gardée par la clé de Sound (Réglages › Sound › API).
 [relay]

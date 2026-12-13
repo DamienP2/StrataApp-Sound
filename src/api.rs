@@ -540,7 +540,7 @@ struct RoomBody {
 }
 
 /// La lecture d'une régie (superposer, une à la fois), son master. Sa sortie se règle dans le
-/// Core (*Réglages › Sound › Sortie*).
+/// Core (*Réglages › Sound › Sorties*).
 async fn set_room(
     State(s): State<Arc<App>>,
     UrlPath(room): UrlPath<String>,
