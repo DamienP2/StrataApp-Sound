@@ -20,6 +20,159 @@ audio = true
 [relay]
 public = ["/api/carts/", "/api/stop-all", "/api/fade-all", "/api/pages", "/api/state", "/api/events"]
 
+
+# Contrôle et API, montrés par le Core (Réglages › Sound › Contrôle, API). Sur la première régie ;
+# ?room=<régie> (HTTP) ou /rooms/<régie>/… (OSC) pour une autre.
+[control]
+osc = 9106
+
+[api]
+http = "/api"
+events = "/api/events"
+
+[[api.commands]]
+id = "play"
+group = "Cartouches"
+name = "Lancer"
+description = "Lance la cartouche."
+http = "POST /carts/{page}/{cart}/play"
+osc = "/carts/{page}/{cart}/play"
+response = '{"ok": true}'
+params = [
+  { id = "page", name = "Page", description = "id, numéro ou nom de la page", example = "1" },
+  { id = "cart", name = "Case", description = "numéro (1 : en haut à gauche), touche (F1) ou id", example = "1" },
+]
+
+[[api.commands]]
+id = "stop"
+group = "Cartouches"
+name = "Arrêter"
+description = "Arrête la cartouche."
+http = "POST /carts/{page}/{cart}/stop"
+osc = "/carts/{page}/{cart}/stop"
+response = '{"ok": true}'
+params = [
+  { id = "page", name = "Page", description = "id, numéro ou nom de la page", example = "1" },
+  { id = "cart", name = "Case", description = "numéro (1 : en haut à gauche), touche (F1) ou id", example = "1" },
+]
+
+[[api.commands]]
+id = "toggle"
+group = "Cartouches"
+name = "Lancer / arrêter"
+description = "Lance la cartouche, ou l'arrête si elle joue."
+http = "POST /carts/{page}/{cart}/toggle"
+osc = "/carts/{page}/{cart}/toggle"
+response = '{"ok": true}'
+params = [
+  { id = "page", name = "Page", description = "id, numéro ou nom de la page", example = "1" },
+  { id = "cart", name = "Case", description = "numéro (1 : en haut à gauche), touche (F1) ou id", example = "1" },
+]
+
+[[api.commands]]
+id = "pause"
+group = "Cartouches"
+name = "Pause"
+description = "Met en pause ou reprend."
+http = "POST /carts/{page}/{cart}/pause"
+osc = "/carts/{page}/{cart}/pause"
+response = '{"ok": true}'
+params = [
+  { id = "page", name = "Page", description = "id, numéro ou nom de la page", example = "1" },
+  { id = "cart", name = "Case", description = "numéro (1 : en haut à gauche), touche (F1) ou id", example = "1" },
+]
+
+[[api.commands]]
+id = "cue"
+group = "Cartouches"
+name = "Préparer"
+description = "Prépare la cartouche."
+http = "POST /carts/{page}/{cart}/cue"
+osc = "/carts/{page}/{cart}/cue"
+response = '{"ok": true}'
+params = [
+  { id = "page", name = "Page", description = "id, numéro ou nom de la page", example = "1" },
+  { id = "cart", name = "Case", description = "numéro (1 : en haut à gauche), touche (F1) ou id", example = "1" },
+]
+
+[[api.commands]]
+id = "end"
+group = "Cartouches"
+name = "LOOP / STOP"
+description = "Ce que fait la cartouche à sa fin."
+http = "POST /carts/{page}/{cart}/end?mode={mode}"
+osc = "/carts/{page}/{cart}/end \"{mode}\""
+response = '{"ok": true}'
+params = [
+  { id = "page", name = "Page", description = "id, numéro ou nom de la page", example = "1" },
+  { id = "cart", name = "Case", description = "numéro (1 : en haut à gauche), touche (F1) ou id", example = "1" },
+  { id = "mode", name = "Fin", description = "loop ou stop", example = "loop" },
+]
+
+[[api.commands]]
+id = "fade"
+group = "Cartouches"
+name = "Fondu"
+description = "Baisse la cartouche en fondu puis l'arrête."
+http = "POST /carts/{page}/{cart}/fade?ms={ms}"
+osc = "/carts/{page}/{cart}/fade {ms}"
+response = '{"ok": true}'
+params = [
+  { id = "page", name = "Page", description = "id, numéro ou nom de la page", example = "1" },
+  { id = "cart", name = "Case", description = "numéro (1 : en haut à gauche), touche (F1) ou id", example = "1" },
+  { id = "ms", name = "Durée", type = "number", description = "ms", example = "2000" },
+]
+
+[[api.commands]]
+id = "stop-all"
+group = "Régie"
+name = "Tout arrêter"
+description = "Arrête toutes les cartouches de la régie."
+http = "POST /stop-all"
+osc = "/stop-all"
+response = '{"ok": true}'
+
+[[api.commands]]
+id = "fade-all"
+group = "Régie"
+name = "Tout en fondu"
+description = "Baisse toutes les cartouches en fondu."
+http = "POST /fade-all?ms={ms}"
+osc = "/fade-all {ms}"
+response = '{"ok": true}'
+params = [{ id = "ms", name = "Durée", type = "number", description = "ms", example = "2000" }]
+
+[[api.commands]]
+id = "select"
+group = "Régie"
+name = "Montrer une page"
+description = "Change la page montrée sur les écrans de la régie."
+http = "POST /pages/{page}/select"
+osc = "/pages/{page}/select"
+response = '{"ok": true}'
+params = [{ id = "page", name = "Page", description = "id, numéro ou nom de la page", example = "1" }]
+
+[[api.commands]]
+id = "state"
+group = "État"
+name = "Lire l'état"
+description = "Ce qui joue sur chaque régie."
+http = "GET /state"
+
+[[api.commands]]
+id = "pages"
+group = "État"
+name = "Pages"
+description = "Les pages et leurs cartouches."
+http = "GET /pages"
+
+[[api.commands]]
+id = "events"
+group = "État"
+name = "Retours en direct"
+description = "L'état à chaque changement."
+http = "WS /events"
+
 [[storage]]
 id = "sounds"
 name = "Sons"
