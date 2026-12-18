@@ -10,6 +10,12 @@ Cartouchier audio des régies, plugin du Core (contrat : `StrataCore/docs/APPLIS
 - `src/mixer.rs` : voix (gain, fondus, LOOP, pause sans clic, clic : arrêter/relancer/pause),
   enchaînement à l'image près, `Played` pour le journal. `src/bus.rs` : un fil par régie (MXL,
   commandes `Cmd`, cartouches prêtes, page choisie, journal).
+- `src/pace.rs`, `src/rt.rs` : la cadence du fil d'une régie. Chaque bloc de 10 ms est posé à son
+  instant sur l'heure de MXL, 20 ms en avance, à la suite du précédent (`AudioPace`, `write_at` ;
+  jamais `write_interleaved`). Un retard ≤ 200 ms est rattrapé d'un coup, au-delà on repart de
+  maintenant et le trou est écrit en silence. Le fil passe en `SCHED_FIFO` à `STRATA_RT_PRIORITY`
+  si le Core le permet. Compteurs dans l'état de la régie (`late`, `holes`, `realtime`), montrés
+  sous LUFS / dBTP quand ils ne sont pas nuls. Core ≥ 0.5.153 (anneau MXL de 500 ms).
 - `src/pages.rs` : pages (identifiants lisibles tirés du nom, migrés une fois ; verrou antenne),
   cartouches (`end` stop/loop, `then` : '' / `next` / id, `click`).
 - `src/api.rs` : API de l'interface (`/api/ui/pages…`, `/api/rooms/…`, `/api/journal`, WS

@@ -79,6 +79,10 @@ export interface Room {
   tp: number | null;
   mxl: boolean;
   error: string | null;
+  /** Blocs écrits en retard, et trous (silences) dans le flux, depuis le lancement. */
+  late: number;
+  holes: number;
+  realtime: boolean;
 }
 
 export interface Station {

@@ -1,13 +1,13 @@
 id = "sound"
 name = "Strata Sound"
-version = "0.2.0"
+version = "0.2.3"
 icon = "audio-lines"
 port = 8106
 access = "/strata/access"
 settings = "/strata/settings"
 
 [requires]
-core = ">=0.5.137, <1"
+core = ">=0.5.153, <1"
 
 [run]
 command = "bin/strata-sound"

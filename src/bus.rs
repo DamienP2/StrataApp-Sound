@@ -1,6 +1,8 @@
 //! La sortie d'une régie : son mixage, écrit en continu dans son flux MXL
 //! (`sound/<régie>/audio`, stéréo 48 kHz), que le Core envoie vers la sortie choisie. Un fil par
 //! régie, qui écrit 20 ms en avance par blocs de 10 ms : une cartouche part dans les 20 ms.
+//! Chaque bloc est posé à son instant sur l'heure de MXL, à la suite du précédent
+//! (`pace::AudioPace`, `write_at`) ; le fil tourne en temps réel quand le Core le permet (`rt`).
 //! Chaque cartouche finie est notée au journal de diffusion.
 use serde::{Deserialize, Serialize};
 use std::{
@@ -11,7 +13,8 @@ use std::{
 use crate::{
     journal::Entry,
     mixer::{self, Deck, Meter, Mix, Mode, Spec, BLOCK, CH, RATE},
-    App,
+    pace::{AudioPace, Turn},
+    rt, App,
 };
 
 /// L'avance de l'écriture sur l'heure de MXL.
@@ -80,6 +83,13 @@ pub struct Status {
     /// Le flux MXL est écrit.
     pub mxl: bool,
     pub error: Option<String>,
+    /// Blocs écrits en retard sur leur instant (rattrapés), depuis le lancement.
+    pub late: u64,
+    /// Fois où l'écriture est repartie de maintenant (le fil arrêté plus de 200 ms, l'heure qui
+    /// saute) : un silence à l'antenne.
+    pub holes: u64,
+    /// Le fil de la régie tourne en temps réel.
+    pub realtime: bool,
 }
 
 pub struct Bus {
@@ -223,49 +233,58 @@ impl Engine {
     fn run(&mut self, rx: mpsc::Receiver<Cmd>) {
         let c = self.conf.clone();
         self.apply(c);
-        let t0 = Instant::now();
-        let mut written: Option<u64> = None;
+        let realtime = rt::realtime(&self.flow);
+        // Des blocs de 10 ms, écrits 20 ms avant leur instant, sur l'heure de MXL (sans flux :
+        // l'horloge monotone).
+        let mut pace = AudioPace::new(BLOCK as u64, LEAD);
+        let t0 = rt::mono_ns();
         let mut had_out = false;
         let mut buf = vec![0f32; BLOCK * CH];
         let mut shown = Instant::now();
         loop {
-            match rx.recv_timeout(Duration::from_millis(2)) {
-                Ok(Cmd::Quit) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                Ok(c) => self.command(c),
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
-            }
-            while let Ok(c) = rx.try_recv() {
-                if matches!(c, Cmd::Quit) {
-                    return;
+            loop {
+                match rx.try_recv() {
+                    Ok(Cmd::Quit) | Err(mpsc::TryRecvError::Disconnected) => {
+                        tracing::info!("{} stopped", self.flow);
+                        return;
+                    }
+                    Ok(c) => self.command(c),
+                    Err(mpsc::TryRecvError::Empty) => break,
                 }
-                self.command(c);
             }
             let error = self.open();
             if self.out.is_some() != had_out {
                 had_out = self.out.is_some();
-                written = None;
+                pace.reset();
             }
             let now = match &self.out {
                 Some(w) => w.now(),
-                None => (t0.elapsed().as_nanos() * RATE as u128 / 1_000_000_000) as u64,
+                None => ((rt::mono_ns() - t0) as u128 * RATE as u128 / 1_000_000_000) as u64,
             };
-            let mut at = match written {
-                Some(w) if w >= now && w <= now + RATE => w,
-                _ => now + LEAD,
-            };
-            while at < now + LEAD {
-                let app = self.app.clone();
-                self.mix.render(&mut buf, &mut |prev| app.spec_after(prev));
-                if let Some(w) = self.out.as_mut() {
-                    if let Err(e) = w.write_interleaved(&buf) {
-                        tracing::warn!("MXL {}: {e}", self.flow);
-                        self.out = None;
+            match pace.turn(now) {
+                // Rien à écrire : les commandes, 2 ms au plus (une cartouche part aussitôt).
+                Turn::Wait(d) => match rx.recv_timeout(d.min(Duration::from_millis(2))) {
+                    Ok(Cmd::Quit) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    Ok(c) => self.command(c),
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                },
+                Turn::Write { start, silence } => {
+                    let app = self.app.clone();
+                    self.mix.render(&mut buf, &mut |prev| app.spec_after(prev));
+                    if let Some(w) = self.out.as_mut() {
+                        // Un trou (le fil arrêté trop longtemps) est d'abord écrit en silence.
+                        let filled = match silence {
+                            0 => Ok(()),
+                            n => w.write_at(start - n, &vec![0f32; n as usize * CH]),
+                        };
+                        if let Err(e) = filled.and_then(|_| w.write_at(start, &buf)) {
+                            tracing::warn!("MXL {}: {e}", self.flow);
+                            self.out = None;
+                        }
                     }
+                    self.meter.process(&buf);
                 }
-                self.meter.process(&buf);
-                at += BLOCK as u64;
             }
-            written = Some(at);
             self.journal();
             if shown.elapsed() >= Duration::from_millis(20) {
                 shown = Instant::now();
@@ -285,6 +304,9 @@ impl Engine {
                 s.tp = self.meter.true_peak();
                 s.mxl = self.out.is_some();
                 s.error = error;
+                s.late = pace.late();
+                s.holes = pace.holes();
+                s.realtime = realtime;
             }
         }
         tracing::info!("{} stopped", self.flow);

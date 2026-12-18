@@ -110,6 +110,11 @@ export function Side({ room, air, sounds }: { room?: Room; air: boolean; sounds:
                   <span>dBTP</span>
                 </div>
               </div>
+              {!!room && room.holes + room.late > 0 && (
+                <div className="flu">
+                  {[room.holes ? `${room.holes} trous` : '', room.late ? `${room.late} retards` : ''].filter(Boolean).join(' · ')}
+                </div>
+              )}
               <div className="master">
                 <span>Master</span>
                 <Fader db={conf?.masterDb ?? 0} disabled={!air} onChange={(db) => void call('PUT', base, { masterDb: db })} />

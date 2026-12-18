@@ -13,7 +13,9 @@ mod journal;
 mod library;
 mod mixer;
 mod osc;
+mod pace;
 mod pages;
+mod rt;
 mod strata;
 mod user;
 
