@@ -10,11 +10,12 @@ import { Grid } from './Grid';
 import { Grid as GridIcon, Headphones, Lock, Log, Music, Pencil } from './icons';
 import { Journal } from './Journal';
 import { connect, useLive } from './live';
+import { GroupsDialog } from './Groups';
 import { LibraryNav, PagesNav } from './Nav';
 import { setPhonesVolume, stopPhones, usePhones } from './phones';
 import { sendFiles, soundFiles } from './uploads';
 import { Library } from './Library';
-import { ArrowUpRight, Settings } from 'lucide-react';
+import { ArrowUpRight, Layers, Redo2, Settings, Undo2 } from 'lucide-react';
 import { Side } from './Side';
 import { keyName } from './util';
 import type { Me } from './types';
@@ -93,12 +94,13 @@ export function App() {
 
 function Main({ me }: { me: Me }) {
   useLang();
-  const { pages, sounds, rooms, connected } = useLive();
+  const { pages, sounds, groups, rooms, connected } = useLive();
   const kept0 = kept('tab');
   const [tab, setTabState] = useState<'carts' | 'lib' | 'log'>(kept0 === 'lib' || kept0 === 'log' ? kept0 : 'carts');
   const [pageId, setPageId] = useState<string | null>(kept('page'));
   const [edit, setEdit] = useState(false);
   const [open, setOpen] = useState<number | null>(null);
+  const [groupsOpen, setGroupsOpen] = useState(false);
   const setTab = (t: 'carts' | 'lib' | 'log') => {
     setTabState(t);
     keep('tab', t);
@@ -241,8 +243,22 @@ function Main({ me }: { me: Me }) {
         ) : (
           <main className="center">
             <div className="bar">
-              <PagesNav pages={pages} sounds={byId} current={page?.id} decks={decks} canEdit={canEdit} onPick={pickPage} />
+              <PagesNav pages={pages} rooms={me.rooms.map((r) => r.name)} sounds={byId} current={page?.id} decks={decks} canEdit={canEdit} onPick={pickPage} />
               <span className="sp" />
+              {page && canEdit && edit && !locked && (
+                <>
+                  <button type="button" className="btn ghost sq" title="Annuler" aria-label="Annuler">
+                    <Undo2 size={15} />
+                  </button>
+                  <button type="button" className="btn ghost sq" title="Rétablir" aria-label="Rétablir" disabled>
+                    <Redo2 size={15} />
+                  </button>
+                  <button type="button" className="btn ghost" onClick={() => setGroupsOpen(true)}>
+                    <Layers size={14} />
+                    Groupes
+                  </button>
+                </>
+              )}
               {page && canEdit && edit && !locked && (
                 <div className="segmented">
                   {LAYOUTS.map(([v, label]) => (
@@ -275,14 +291,15 @@ function Main({ me }: { me: Me }) {
             </div>
             <div className="work">
               {edit && canEdit && !locked && <LibraryNav sounds={sounds} pages={pages} canEdit={canEdit} />}
-              {page && <Grid page={page} sounds={byId} decks={decks} cued={room?.cued ?? []} edit={edit && canEdit && !locked} canEdit={canEdit} canUse={canUse} air={air} onPlay={play} onOpen={openCart} />}
+              {page && <Grid page={page} groups={groups} sounds={byId} decks={decks} cued={room?.cued ?? []} edit={edit && canEdit && !locked} canEdit={canEdit} canUse={canUse} air={air} onPlay={play} onOpen={openCart} />}
             </div>
           </main>
         )}
         <Side room={room} air={air} sounds={byId} />
       </div>
       {drag && tab !== 'carts' && <div className="drop-veil">Déposer pour importer</div>}
-      {open !== null && page && <CartDialog key={`${page.id}/${open}`} page={page} pages={pages} slot={open} sounds={sounds} onClose={() => setOpen(null)} />}
+      {groupsOpen && <GroupsDialog groups={groups} onClose={() => setGroupsOpen(false)} />}
+      {open !== null && page && <CartDialog key={`${page.id}/${open}`} page={page} pages={pages} slot={open} sounds={sounds} groups={groups} onClose={() => setOpen(null)} />}
     </div>
   );
 }

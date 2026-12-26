@@ -1,18 +1,22 @@
 // Les pages en onglets (leur nombre de cartouches, un point rouge quand une des leurs joue, un
 // cadenas sous le verrou antenne ; on y glisse un son, des fichiers ou une cartouche : l'onglet
 // s'ouvre, ou prend la première case libre), et, pour modifier, les sons à glisser sur la grille.
-import { useEffect, useRef, useState, type DragEvent, type MouseEvent } from 'react';
+import { Fragment, useEffect, useRef, useState, type DragEvent, type MouseEvent } from 'react';
 import { LoaderCircle, Plus } from 'lucide-react';
 import { confirmDialog, openContextMenu, promptDialog } from '@strata/ui';
-import { api, call, report } from './api';
+import { call, report } from './api';
 import { Lock, Play } from './icons';
 import { stopPhones } from './phones';
+import { PageDialog } from './PageDialog';
 import { SLOT_TYPE, SOUND_TYPE, dropFiles, droppable, freeSlots, putSound } from './Grid';
 import { sendFiles, soundFiles, useUploads } from './uploads';
 import { mmss } from './util';
 import type { Deck, Page, Sound } from './types';
 
-export function PagesNav({ pages, sounds, current, decks, canEdit, onPick }: { pages: Page[]; sounds: Map<string, Sound>; current?: string; decks: Deck[]; canEdit: boolean; onPick: (id: string) => void }) {
+export function PagesNav({ pages: all, rooms, sounds, current, decks, canEdit, onPick }: { pages: Page[]; rooms: string[]; sounds: Map<string, Sound>; current?: string; decks: Deck[]; canEdit: boolean; onPick: (id: string) => void }) {
+  // Celles de la régie, puis celles de toutes.
+  const pages = [...all].sort((a, b) => Number(!a.room) - Number(!b.room));
+  const [dialog, setDialog] = useState<Page | 'new' | null>(null);
   const [over, setOver] = useState<string | null>(null);
   // Tenu une demi-seconde au-dessus d'un onglet : la page s'ouvre, pour choisir la case.
   useEffect(() => {
@@ -38,25 +42,12 @@ export function PagesNav({ pages, sounds, current, decks, canEdit, onPick }: { p
       await dropFiles(p, free, soundFiles(e.dataTransfer.files), sounds);
     }
   };
-  const add = async () => {
-    const name = await promptDialog({ title: 'Nouvelle page', label: 'Nom', confirm: 'Créer' });
-    if (!name?.trim()) return;
-    try {
-      const p = await api<Page>('POST', '/api/ui/pages', { name });
-      onPick(p.id);
-    } catch (e) {
-      report(e);
-    }
-  };
   const menu = (e: MouseEvent, p: Page) => {
     if (!canEdit || p.locked) return;
     openContextMenu(e, [
       {
-        label: 'Renommer',
-        onClick: async () => {
-          const name = await promptDialog({ title: 'Renommer', label: 'Nom', value: p.name, confirm: 'Renommer' });
-          if (name?.trim()) void call('PUT', `/api/ui/pages/${p.id}`, { name });
-        },
+        label: 'Régler',
+        onClick: () => setDialog(p),
       },
       {
         label: 'Supprimer',
@@ -69,9 +60,10 @@ export function PagesNav({ pages, sounds, current, decks, canEdit, onPick }: { p
   };
   return (
     <div className="st-ltabs top pages">
-      {pages.map((p) => (
+      {pages.map((p, i) => (
+        <Fragment key={p.id}>
+        {!p.room && i > 0 && pages[i - 1].room && <span className="cut" title="Toutes les régies" />}
         <button
-          key={p.id}
           type="button"
           className={`${p.id === current ? 'on' : ''}${over === p.id ? ' over' : ''}`}
           onClick={() => onPick(p.id)}
@@ -89,12 +81,14 @@ export function PagesNav({ pages, sounds, current, decks, canEdit, onPick }: { p
           {p.locked && <Lock />}
           <small>{p.carts.length}</small>
         </button>
+        </Fragment>
       ))}
       {canEdit && (
-        <button type="button" className="add" title="Nouvelle page" aria-label="Nouvelle page" onClick={() => void add()}>
+        <button type="button" className="add" title="Nouvelle page" aria-label="Nouvelle page" onClick={() => setDialog('new')}>
           <Plus size={15} />
         </button>
       )}
+      {dialog && <PageDialog page={dialog === 'new' ? undefined : dialog} rooms={rooms} onClose={() => setDialog(null)} />}
     </div>
   );
 }

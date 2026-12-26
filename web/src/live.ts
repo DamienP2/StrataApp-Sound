@@ -1,17 +1,18 @@
 // Le temps réel (WebSocket `/api/live`) : les pages et la bibliothèque à chaque changement, les
 // régies tant qu'elles bougent. Reconnecté tout seul.
 import { create } from 'zustand';
-import type { Page, Room, Sound } from './types';
+import type { Group, Page, Room, Sound } from './types';
 
 interface Live {
   connected: boolean;
   pages: Page[];
   sounds: Sound[];
+  groups: Group[];
   rooms: Room[];
   loaded: boolean;
 }
 
-export const useLive = create<Live>(() => ({ connected: false, pages: [], sounds: [], rooms: [], loaded: false }));
+export const useLive = create<Live>(() => ({ connected: false, pages: [], sounds: [], groups: [], rooms: [], loaded: false }));
 
 let started = false;
 
@@ -23,7 +24,7 @@ export function connect() {
     ws.onopen = () => useLive.setState({ connected: true });
     ws.onmessage = (e) => {
       const m = JSON.parse(e.data as string);
-      if (m.t === 'lib') useLive.setState({ pages: m.pages, sounds: m.sounds, loaded: true });
+      if (m.t === 'lib') useLive.setState({ pages: m.pages, sounds: m.sounds, groups: m.groups ?? [], loaded: true });
       else if (m.t === 'live') useLive.setState({ rooms: m.rooms });
     };
     ws.onclose = () => {

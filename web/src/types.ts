@@ -18,6 +18,8 @@ export interface Cart {
   end: End;
   /** Ce que fait un clic pendant la lecture. */
   click: Click;
+  /** Son groupe : '' (aucun) ou un identifiant. */
+  group?: string;
   /** La cartouche lancée à sa fin : '' (aucune), 'next' (la suivante de la page) ou un identifiant. */
   then: string;
 }
@@ -27,7 +29,18 @@ export interface Page {
   name: string;
   layout: string;
   locked: boolean;
+  /** La régie à qui elle est ; '' : toutes. */
+  room?: string;
   carts: Cart[];
+}
+
+/** Un groupe de cartouches : une à la fois, ou baissées pendant que les autres jouent. */
+export interface Group {
+  id: string;
+  name: string;
+  single: boolean;
+  /** Combien de dB en moins sous une cartouche d'un autre groupe (0 : non). */
+  duckDb: number;
 }
 
 export interface Sound {
@@ -57,6 +70,8 @@ export interface Deck {
   fading: boolean;
   paused: boolean;
   faderDb: number;
+  /** Baissée sous une autre cartouche (dB, 0 : non). */
+  duckDb?: number;
   chain: boolean;
 }
 

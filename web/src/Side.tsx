@@ -43,6 +43,7 @@ export function Side({ room, air, sounds }: { room?: Room; air: boolean; sounds:
                 <div className="r1">
                   <span className="dot" />
                   <b>{d.name}</b>
+                  {!!d.duckDb && <span className="tag">{num(d.duckDb, 0)} dB</span>}
                   <span className={`t${left < 10_000 && !d.loop ? ' end' : ''}`}>−{mmss(left, true)}</span>
                 </div>
                 <div className="wave">{s && <Wave peaks={s.peaks} bars={90} from={d.startMs / file} to={(d.startMs + d.durMs) / file} progress={d.durMs ? d.posMs / d.durMs : 0} color={color(d.color)} />}</div>

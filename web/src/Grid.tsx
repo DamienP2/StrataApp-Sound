@@ -12,9 +12,10 @@ import { listenCart, usePhones } from './phones';
 import { sendFiles, soundFiles, useUploads } from './uploads';
 import { color, mmss, span } from './util';
 import { Wave } from './Wave';
-import type { Cart, Deck, End, Page, Sound } from './types';
+import type { Cart, Deck, End, Page, Sound, Group } from './types';
 
 interface Props {
+  groups: Group[];
   page: Page;
   sounds: Map<string, Sound>;
   decks: Deck[];
@@ -53,7 +54,7 @@ export function putSound(page: Page, slot: number, s: Sound, sounds: Map<string,
   return call('PUT', `/api/ui/pages/${page.id}/carts/${slot}`, body);
 }
 
-export function Grid({ page, sounds, decks, cued, edit, canEdit, canUse, air, onPlay, onOpen }: Props) {
+export function Grid({ page, groups, sounds, decks, cued, edit, canEdit, canUse, air, onPlay, onOpen }: Props) {
   const [over, setOver] = useState<number | null>(null);
   /** Combien de sons tombent (des fichiers : un par case libre à partir de celle-ci). */
   const [count, setCount] = useState(1);
@@ -166,6 +167,7 @@ export function Grid({ page, sounds, decks, cued, edit, canEdit, canUse, air, on
               <b>{name}</b>
               {c.key && <span className="cap">{c.key}</span>}
             </div>
+            {c.group && <span className="g">{groups.find((g) => g.id === c.group)?.name}</span>}
             <div className="wv">{s && <Wave peaks={s.peaks} bars={56} h={30} from={file ? start / file : 0} to={file ? end / file : 1} progress={p} head={false} />}</div>
             <div className="ft">
               <span className={`t${d && !d.loop && left < 10_000 ? ' end' : ''}`}>{d ? `−${mmss(left, true)}` : s ? mmss(dur) : '—'}</span>

@@ -8,7 +8,7 @@ import { Play, Stop } from './icons';
 import { autoGain, COLORS, keyName, mmssd } from './util';
 import { sendFiles, soundFiles } from './uploads';
 import { Wave } from './Wave';
-import type { Cart, Click, End, Page, Sound } from './types';
+import type { Cart, Click, End, Group, Page, Sound } from './types';
 
 const CLICKS: [Click, string][] = [
   ['stop', 'Arrêter'],
@@ -16,7 +16,7 @@ const CLICKS: [Click, string][] = [
   ['pause', 'Pause'],
 ];
 
-export function CartDialog({ page, pages, slot, sounds, onClose }: { page: Page; pages: Page[]; slot: number; sounds: Sound[]; onClose: () => void }) {
+export function CartDialog({ page, pages, slot, sounds, groups, onClose }: { page: Page; pages: Page[]; slot: number; sounds: Sound[]; groups: Group[]; onClose: () => void }) {
   const was = page.carts.find((c) => c.slot === slot);
   const [c, setC] = useState<Cart>(
     was ?? { id: '', slot, name: '', sound: '', color: Object.keys(COLORS)[slot % 8], key: 'auto', startMs: 0, endMs: null, fadeInMs: 0, fadeOutMs: 0, levelDb: 0, end: 'stop', click: 'stop', then: '' },
@@ -278,6 +278,12 @@ export function CartDialog({ page, pages, slot, sounds, onClose }: { page: Page;
               </button>
             </div>
           </label>
+          <label>
+            Groupe
+            <Dropdown value={c.group ?? ''} options={[{ value: '', label: 'Aucun' }, ...groups.map((g) => ({ value: g.id, label: g.name }))]} onChange={(group) => set({ group })} />
+          </label>
+        </div>
+        <div className="row">
           <label>
             Couleur
             <div className="sw">
