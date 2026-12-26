@@ -1,19 +1,20 @@
-// La coquille de Sound : la barre du haut (Cartouchier / Bibliothèque / Journal, le poste,
-// l'écoute au casque, l'heure, la liaison, l'utilisateur), les pages ou la bibliothèque à gauche,
-// la grille au centre, la lecture et la sortie de la régie à droite. La régie est celle du poste
-// de travail (déclaré dans le Core) ; hors poste, on prépare : rien ne part à l'antenne. Chaque
-// touche lance sa cartouche de la page montrée.
+// La coquille de Sound : le rail à gauche (Cartouches, Bibliothèque, Journal), la barre du haut (la
+// régie, l'écoute au casque, l'heure, la liaison, l'utilisateur), la page choisie, la lecture et la
+// sortie de la régie à droite. La régie est celle du poste de travail (déclaré dans le Core) ; hors
+// poste, on prépare : rien ne part à l'antenne. Chaque touche lance sa cartouche de la page montrée.
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { StatusPill, TopBar, UserMenu, setTheme, toast, useLang, type ThemePref } from '@strata/ui';
 import { api, call, report } from './api';
 import { CartDialog } from './CartDialog';
 import { Grid } from './Grid';
-import { Grid as GridIcon, Headphones, Lock, Log, Monitor, Music, Pencil } from './icons';
+import { Grid as GridIcon, Headphones, Lock, Log, Music, Pencil } from './icons';
 import { Journal } from './Journal';
 import { connect, useLive } from './live';
 import { LibraryNav, PagesNav } from './Nav';
 import { setPhonesVolume, stopPhones, usePhones } from './phones';
 import { sendFiles, soundFiles } from './uploads';
+import { Library } from './Library';
+import { ArrowUpRight, Settings } from 'lucide-react';
 import { Side } from './Side';
 import { keyName } from './util';
 import type { Me } from './types';
@@ -108,7 +109,6 @@ function Main({ me }: { me: Me }) {
   };
   const page = pages.find((p) => p.id === pageId) ?? pages[0];
   // La régie : celle du poste ; hors poste (préparation), la première, montrée seulement.
-  const station = me.user.station;
   const roomInfo = me.rooms.find((r) => r.mine) ?? me.rooms[0];
   const prep = !me.rooms.some((r) => r.mine);
   const room = rooms.find((r) => r.room === roomInfo?.name);
@@ -190,7 +190,6 @@ function Main({ me }: { me: Me }) {
       removeEventListener('drop', drop);
     };
   }, [canEdit]);
-  const playing = page ? new Set(decks.filter((d) => d.page === page.id).map((d) => d.cart)).size : 0;
   const locked = !!page?.locked;
 
   return (
@@ -199,10 +198,6 @@ function Main({ me }: { me: Me }) {
         module="Sound"
         end={
           <>
-            <span className="room" title={prep ? station?.name : roomInfo?.name}>
-              <Monitor />
-              {prep ? 'Préparation' : station && !station.any ? station.name : roomInfo?.name}
-            </span>
             <SoloBar />
             <Clock me={me} />
             <StatusPill connected={connected} />
@@ -210,79 +205,83 @@ function Main({ me }: { me: Me }) {
           </>
         }
       >
-        <div className="st-tabs">
-          <button type="button" className={tab === 'carts' ? 'on' : ''} onClick={() => setTab('carts')}>
-            <GridIcon />
-            Cartouchier
-          </button>
-          <button type="button" className={tab === 'lib' ? 'on' : ''} onClick={() => setTab('lib')}>
-            <Music />
-            Bibliothèque
-          </button>
-          <button type="button" className={tab === 'log' ? 'on' : ''} onClick={() => setTab('log')}>
-            <Log />
-            Journal
-          </button>
+        <div className="who">
+          {prep ? <span className="tag">PRÉPARATION</span> : null}
+          <b>{roomInfo?.name}</b>
         </div>
       </TopBar>
-      <div className={`body${tab === 'log' ? ' wide' : ''}`}>
+      <div className="shell">
+        <nav className="rail">
+          {(
+            [
+              ['carts', 'Cartouches', <GridIcon key="i" />],
+              ['lib', 'Bibliothèque', <Music key="i" />],
+              ['log', 'Journal', <Log key="i" />],
+            ] as const
+          ).map(([v, label, icon]) => (
+            <button key={v} type="button" className={tab === v ? 'on' : ''} title={label} aria-label={label} onClick={() => setTab(v)}>
+              {icon}
+            </button>
+          ))}
+          <span className="sp" />
+          {me.user.admin && me.cockpit && (
+            <>
+              <span className="sep" />
+              <button type="button" title="Réglages (dans Strata Core)" aria-label="Réglages (dans Strata Core)" onClick={() => (location.href = new URL('reglages/applis/sound', new URL(me.cockpit!, location.href)).toString())}>
+                <Settings size={18} />
+                <ArrowUpRight size={10} className="outw" />
+              </button>
+            </>
+          )}
+        </nav>
         {tab === 'log' ? (
           <Journal me={me} />
+        ) : tab === 'lib' ? (
+          <Library sounds={sounds} pages={pages} canEdit={canEdit} />
         ) : (
-          <>
-            {tab === 'lib' ? <LibraryNav sounds={sounds} canEdit={canEdit} /> : <PagesNav pages={pages} current={page?.id} decks={decks} canEdit={canEdit} onPick={pickPage} />}
-            <main className="center">
-              {page && (
-                <>
-                  <div className="ph">
-                    <div>
-                      <h1>{page.name}</h1>
-                      <p>
-                        {page.carts.length} cartouche{page.carts.length > 1 ? 's' : ''}
-                        {playing > 0 && ` · ${playing} en lecture`}
-                      </p>
-                    </div>
-                    <div className="sp" />
-                    {canEdit && !locked && (
-                      <div className="segmented">
-                        {LAYOUTS.map(([v, label]) => (
-                          <button key={v} type="button" className={page.layout === v ? 'on' : ''} onClick={() => void call('PUT', `/api/ui/pages/${page.id}`, { layout: v })}>
-                            {label}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                    {canUse && (
-                      <button
-                        type="button"
-                        className={`btn ghost${locked ? ' on' : ''}`}
-                        title="Verrou antenne"
-                        aria-label="Verrou antenne"
-                        onClick={() => {
-                          setEdit(false);
-                          void call('PUT', `/api/ui/pages/${page.id}/lock`, { locked: !locked });
-                        }}
-                      >
-                        <Lock />
-                        {locked && 'Verrouillée'}
-                      </button>
-                    )}
-                    {canEdit && !locked && (
-                      <button type="button" className={`btn ghost${edit ? ' on' : ''}`} onClick={() => setEdit(!edit)}>
-                        <Pencil />
-                        Modifier
-                      </button>
-                    )}
-                  </div>
-                  <Grid page={page} sounds={byId} decks={decks} cued={room?.cued ?? []} edit={edit && canEdit && !locked} canEdit={canEdit} canUse={canUse} air={air} onPlay={play} onOpen={openCart} />
-                </>
+          <main className="center">
+            <div className="bar">
+              <PagesNav pages={pages} sounds={byId} current={page?.id} decks={decks} canEdit={canEdit} onPick={pickPage} />
+              <span className="sp" />
+              {page && canEdit && edit && !locked && (
+                <div className="segmented">
+                  {LAYOUTS.map(([v, label]) => (
+                    <button key={v} type="button" className={page.layout === v ? 'on' : ''} onClick={() => void call('PUT', `/api/ui/pages/${page.id}`, { layout: v })}>
+                      {label}
+                    </button>
+                  ))}
+                </div>
               )}
-            </main>
-          </>
+              {page && canUse && (
+                <button
+                  type="button"
+                  className={`btn ghost sq${locked ? ' on' : ''}`}
+                  title="Verrou antenne"
+                  aria-label="Verrou antenne"
+                  onClick={() => {
+                    setEdit(false);
+                    void call('PUT', `/api/ui/pages/${page.id}/lock`, { locked: !locked });
+                  }}
+                >
+                  <Lock />
+                </button>
+              )}
+              {page && canEdit && !locked && (
+                <button type="button" className={`btn ghost${edit ? ' on' : ''}`} onClick={() => setEdit(!edit)}>
+                  <Pencil />
+                  Modifier
+                </button>
+              )}
+            </div>
+            <div className="work">
+              {edit && canEdit && !locked && <LibraryNav sounds={sounds} canEdit={canEdit} />}
+              {page && <Grid page={page} sounds={byId} decks={decks} cued={room?.cued ?? []} edit={edit && canEdit && !locked} canEdit={canEdit} canUse={canUse} air={air} onPlay={play} onOpen={openCart} />}
+            </div>
+          </main>
         )}
         <Side room={room} air={air} sounds={byId} />
       </div>
-      {drag && <div className="drop-veil">Déposer pour importer</div>}
+      {drag && tab !== 'carts' && <div className="drop-veil">Déposer pour importer</div>}
       {open !== null && page && <CartDialog key={`${page.id}/${open}`} page={page} pages={pages} slot={open} sounds={sounds} onClose={() => setOpen(null)} />}
     </div>
   );

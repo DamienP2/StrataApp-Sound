@@ -34,6 +34,15 @@ export function dbText(db: number) {
   return `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v)} dB`;
 }
 
+/** Le gain qui ramène un son à −23 LUFS (EBU R 128), au demi-dB, sans que sa crête dépasse −1 dBFS ;
+ *  null : muet, ou pas encore mesuré. */
+export function autoGain(s: Sound): number | null {
+  if (s.lufs == null || s.lufs <= -70) return null;
+  const top = Math.max(1, ...s.peaks) / 255;
+  const db = Math.min(-23 - s.lufs, -1 - 20 * Math.log10(top), 12);
+  return Math.floor(db * 2) / 2;
+}
+
 /** Un nombre avec le signe moins typographique. */
 export const num = (v: number, d = 1) => (v < 0 ? '−' : '') + Math.abs(v).toFixed(d);
 

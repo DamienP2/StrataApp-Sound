@@ -2,6 +2,7 @@
 // fin ; boucle, fondu, pause, fader, stop), la sortie (superposer ou une à la fois, les
 // vumètres, LUFS, dBTP, master ; sa destination se règle dans le Core), puis Fondu tout et Stop
 // tout.
+import { VU_LED } from '@strata/ui';
 import { call } from './api';
 import { Fader } from './Fader';
 import { Fade, Loop, Pause, Play, Stop } from './icons';
@@ -93,7 +94,7 @@ export function Side({ room, air, sounds }: { room?: Room; air: boolean; sounds:
               <div className="vu">
                 {[0, 1].map((c) => (
                   <div key={c} className="ch">
-                    <i style={{ height: `${vuPos(room?.peak[c] ?? -120) * 100}%` }} />
+                    <i style={{ background: VU_LED, clipPath: `inset(${(1 - vuPos(room?.peak[c] ?? -120)) * 100}% 0 0 0)` }} />
                     {(room?.hold[c] ?? -120) > -60 && <b style={{ bottom: `${vuPos(room!.hold[c]) * 100}%` }} />}
                   </div>
                 ))}

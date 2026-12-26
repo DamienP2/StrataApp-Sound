@@ -4,29 +4,34 @@ Le cartouchier audio des régies d'un serveur Strata : jingles, beds, bruitages,
 ou d'une touche, mixés par le serveur et envoyés vers une sortie du Core (ST 2110-30, AES67, SDI,
 NDI, flux réseau), régie par régie.
 
-- **Cartouchier** : les pages de cartouches à gauche (leur nombre, un point rouge quand une des
+- **Cartouchier** : les pages en onglets (leur nombre de cartouches, un point rouge quand une des
   leurs joue, un cadenas sous le verrou antenne), la grille au centre (6 × 4, 8 × 5 ou 4 × 3), la
   lecture et la sortie de la régie à droite. Chaque cartouche montre sa couleur, sa touche, son
   nom, sa forme d'onde, sa durée (le compte à rebours pendant la lecture, l'avancée en aplat de sa
   couleur), ON, PAUSE ou PRÊT (celle qui part à la fin d'une autre, ou dite prête par l'API), le
-  casque, et **LOOP / STOP** : sa fin, choisie sans la lancer et gardée avec elle. Un clic la
+  casque, et la **boucle** (allumée : LOOP ; éteinte : STOP) : sa fin, choisie sans la lancer et gardée avec elle. Un clic la
   lance ; pendant sa lecture, un clic l'arrête (avec son fondu de sortie), la relance ou la met en
-  pause, selon son réglage. **Modifier** : un clic la règle, on la glisse sur une autre case
-  (échange). Clic droit : Régler, Retirer. Une case vide : « + ».
+  pause, selon son réglage. **Modifier** : la liste des sons s'ouvre à gauche et la taille de la
+  grille se choisit ; un clic règle la cartouche, on la glisse sur une autre case (échange) ou sur
+  un autre onglet (la première case libre ; tenue dessus, la page s'ouvre pour choisir la case). Clic droit : Régler, Retirer. Une case vide : « + ».
 - **Casque** : le bouton casque d'une cartouche l'écoute sur ce poste seulement (le son sort par
   le navigateur, jamais vers l'antenne), une à la fois ; en haut, la cartouche écoutée, le volume
   du casque et CLEAR SOLO.
 - **Verrou antenne** (le cadenas d'une page) : ses cartouches ne se modifient plus (ni réglage, ni
   déplacement, ni retrait, ni la page elle-même) ; elles se lancent toujours, LOOP / STOP compris.
 - **Réglage d'une cartouche** : le fichier, le début et la fin (poignées sur la forme d'onde), les
-  fondus d'entrée et de sortie (ms), le gain (dB), ce que fait un clic pendant la lecture
+  fondus d'entrée et de sortie (ms), le gain (dB ; **Auto** : ramené à −23 LUFS, sans dépasser
+  −1 dBFS en crête), ce que fait un clic pendant la lecture
   (Arrêter, Relancer, Pause), la fin (STOP, LOOP), la cartouche lancée à sa fin (la suivante de la
   page, ou n'importe laquelle : elle part à l'échantillon près), la touche, la couleur ; l'écoute
   dans le navigateur.
-- **Bibliothèque** : les sons importés, à la place des pages, à glisser sur une cartouche (une case
-  vide en fait une nouvelle, une cartouche change de son). Importer (ou glisser des fichiers sur la
-  liste ou sur une case) : tout ce que lit ffmpeg (WAV, MP3, AAC, FLAC, AIFF, Ogg…), transcodé en
-  WAV stéréo 48 kHz. Clic droit : Renommer, Supprimer ; ▸ écoute dans le navigateur.
+- **Glisser-déposer** : un son de la liste, ou des fichiers du poste, sur une case (un fichier par
+  case libre à partir d'elle, numérotées d'avance) ou sur un onglet ; l'import avance dans la case.
+  Une cartouche déjà là change de son et garde ses réglages.
+- **Bibliothèque** : tous les sons importés, leur durée, leur sonie intégrée (LUFS, BS.1770-4),
+  les pages où ils servent ; écouter, renommer, supprimer, Utilisés / Non utilisés. Importer (ou y
+  glisser des fichiers) : tout ce que lit ffmpeg (WAV, MP3, AAC, FLAC, AIFF, Ogg…), transcodé en
+  WAV stéréo 48 kHz.
 - **En lecture** : chaque cartouche qui joue (son compte à rebours, rouge dans les 10 dernières
   secondes), sa forme d'onde, la boucle (coupée : elle finit ce tour), le fondu (le sien, sinon
   2 s), pause, son fader, stop.

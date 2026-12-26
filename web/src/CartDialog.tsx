@@ -5,7 +5,7 @@ import { useEffect, useRef, useState, type PointerEvent as RPointerEvent } from 
 import { Dropdown, Modal, confirmDialog } from '@strata/ui';
 import { api, call, report } from './api';
 import { Play, Stop } from './icons';
-import { COLORS, keyName, mmssd } from './util';
+import { autoGain, COLORS, keyName, mmssd } from './util';
 import { sendFiles, soundFiles } from './uploads';
 import { Wave } from './Wave';
 import type { Cart, Click, End, Page, Sound } from './types';
@@ -235,7 +235,12 @@ export function CartDialog({ page, pages, slot, sounds, onClose }: { page: Page;
         <div className="row">
           <label>
             Gain (dB)
-            <input className="in n" type="number" min={-60} max={12} step={0.5} value={c.levelDb} onChange={(e) => set({ levelDb: Number(e.target.value) || 0 })} />
+            <span className="pickf">
+              <input className="in n" type="number" min={-60} max={12} step={0.5} value={c.levelDb} onChange={(e) => set({ levelDb: Number(e.target.value) || 0 })} />
+              <button type="button" className="btn" disabled={!s || autoGain(s) === null} title="Ramener à −23 LUFS" onClick={() => s && set({ levelDb: autoGain(s) ?? 0 })}>
+                Auto
+              </button>
+            </span>
           </label>
           <label>
             Clic pendant la lecture

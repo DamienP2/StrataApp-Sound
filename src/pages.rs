@@ -222,6 +222,48 @@ impl Page {
     }
 }
 
+/// Déplace une cartouche : vers une case (celle qui y est prend sa place), ou la première libre
+/// de la page. Elle garde son identifiant (ses enchaînements), et sa touche si elle est libre.
+pub fn move_cart(
+    l: &mut [Page],
+    from: (&str, usize),
+    to: (&str, Option<usize>),
+) -> Result<usize, String> {
+    let at = |l: &[Page], id: &str| l.iter().position(|p| p.id == id).ok_or("no such page");
+    let (a, b) = (at(l, from.0)?, at(l, to.0)?);
+    l[a].editable()?;
+    l[b].editable()?;
+    l[a].cart(from.1).ok_or("no such cart")?;
+    let slot = match to.1 {
+        Some(s) => s,
+        None => (0..l[b].slots())
+            .find(|s| l[b].cart(*s).is_none())
+            .ok_or("this page is full")?,
+    };
+    if a == b {
+        l[a].swap(from.1, slot)?;
+        return Ok(slot);
+    }
+    if slot >= l[b].slots() {
+        return Err("no such slot".into());
+    }
+    let mut take = |p: usize, s: usize| {
+        let k = l[p].carts.iter().position(|c| c.slot == s)?;
+        Some(l[p].carts.remove(k))
+    };
+    let moved = [(b, slot, take(a, from.1)), (a, from.1, take(b, slot))];
+    for (p, s, c) in moved {
+        let Some(mut c) = c else { continue };
+        if l[p].carts.iter().any(|x| x.key == c.key) {
+            c.key = l[p].free_key();
+        }
+        c.slot = s;
+        l[p].carts.push(c);
+        l[p].carts.sort_by_key(|x| x.slot);
+    }
+    Ok(slot)
+}
+
 pub struct Pages {
     file: PathBuf,
     list: Mutex<Vec<Page>>,
@@ -442,6 +484,46 @@ mod tests {
             sound: "s".into(),
             ..Cart::default()
         }
+    }
+
+    #[test]
+    fn a_cart_goes_to_another_page() {
+        let page = |id: &str, carts: Vec<Cart>| Page {
+            id: id.into(),
+            carts,
+            ..Page::default()
+        };
+        let named = |slot, key: &str, id: &str| Cart {
+            id: id.into(),
+            ..cart(slot, key)
+        };
+        let mut l = vec![
+            page("a", vec![named(0, "F1", "x"), named(3, "F4", "y")]),
+            page("b", vec![named(0, "F1", "z")]),
+        ];
+        // Sur la première case libre : même identifiant, une touche libre.
+        assert_eq!(move_cart(&mut l, ("a", 0), ("b", None)), Ok(1));
+        let x = l[1].cart(1).unwrap();
+        assert_eq!((x.id.as_str(), x.key.as_str()), ("x", "F2"));
+        assert!(l[0].cart(0).is_none());
+        // Sur une case prise : les deux échangent leur place.
+        assert_eq!(move_cart(&mut l, ("a", 3), ("b", Some(0))), Ok(0));
+        assert_eq!(l[1].cart(0).unwrap().id, "y");
+        assert_eq!(l[0].cart(3).unwrap().id, "z");
+        // Dans la même page.
+        assert_eq!(move_cart(&mut l, ("b", 0), ("b", Some(1))), Ok(1));
+        assert_eq!(l[1].cart(0).unwrap().id, "x");
+        assert!(move_cart(&mut l, ("a", 9), ("b", None)).is_err());
+        assert!(move_cart(&mut l, ("a", 3), ("b", Some(99))).is_err());
+        assert_eq!(l[0].carts.len(), 1);
+        l[1].locked = true;
+        assert!(move_cart(&mut l, ("a", 3), ("b", None)).is_err());
+        l[1].locked = false;
+        l[1].carts = (0..24).map(|s| cart(s, "")).collect();
+        assert_eq!(
+            move_cart(&mut l, ("a", 3), ("b", None)),
+            Err("this page is full".into())
+        );
     }
 
     #[test]

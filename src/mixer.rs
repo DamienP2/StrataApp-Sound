@@ -788,9 +788,90 @@ impl Meter {
     }
 }
 
+/// La sonie d'un son entier (LUFS intégrés, BS.1770-4 : blocs de 400 ms tous les 100 ms, portes
+/// à −70 LUFS puis 10 LU sous la moyenne).
+#[derive(Default)]
+pub struct Loudness {
+    k: Option<[[Biquad; 2]; CH]>,
+    /// L'énergie de chaque tranche de 100 ms.
+    slices: Vec<f64>,
+    acc: f64,
+    n: u64,
+}
+
+/// La sonie d'un son muet.
+pub const SILENT: f32 = -70.0;
+
+impl Loudness {
+    pub fn push(&mut self, pcm: &[f32]) {
+        let k = self.k.get_or_insert_with(|| [k_filter(), k_filter()]);
+        for f in pcm.as_chunks::<CH>().0 {
+            for (x, [a, b]) in f.iter().zip(k.iter_mut()) {
+                let y = b.run(a.run(*x as f64));
+                self.acc += y * y;
+            }
+            self.n += 1;
+            if self.n == SLICE {
+                self.slices.push(self.acc / SLICE as f64);
+                (self.acc, self.n) = (0.0, 0);
+            }
+        }
+    }
+
+    /// `SILENT` au plus bas ; un son de moins de 400 ms : sa moyenne.
+    pub fn lufs(&self) -> f32 {
+        let of = |ms: f64| -0.691 + 10.0 * ms.log10();
+        let mean = |l: &[f64]| l.iter().sum::<f64>() / l.len().max(1) as f64;
+        let blocks: Vec<f64> = if self.slices.len() < 4 {
+            let n = self.slices.len() as u64 * SLICE + self.n;
+            let all = self.slices.iter().sum::<f64>() * SLICE as f64 + self.acc;
+            vec![all / n.max(1) as f64]
+        } else {
+            self.slices.windows(4).map(mean).collect()
+        };
+        let above =
+            |min: f64| -> Vec<f64> { blocks.iter().copied().filter(|b| of(*b) > min).collect() };
+        let loud = above(SILENT as f64);
+        if loud.is_empty() {
+            return SILENT;
+        }
+        let kept = above(of(mean(&loud)) - 10.0);
+        (of(mean(&kept)) as f32).max(SILENT)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_loudness_of_a_whole_sound() {
+        let tone = |secs: f64, db: f64| -> Vec<f32> {
+            let a = 10f64.powf(db / 20.0);
+            (0..(secs * RATE as f64) as u64)
+                .flat_map(|i| {
+                    let x = a * (i as f64 * 1000.0 * std::f64::consts::TAU / RATE as f64).sin();
+                    [x as f32; CH]
+                })
+                .collect()
+        };
+        let of = |parts: &[Vec<f32>]| {
+            let mut l = Loudness::default();
+            parts.iter().for_each(|p| l.push(p));
+            l.lufs()
+        };
+        // 1 kHz à −23 dBFS sur les deux canaux : −23 LUFS (EBU Tech 3341, cas 1).
+        assert!((of(&[tone(5.0, -23.0)]) + 23.0).abs() < 0.1);
+        // Le silence et ce qui est 10 LU plus bas ne comptent pas (cas 3).
+        let v = of(&[tone(10.0, -36.0), tone(60.0, -23.0), tone(10.0, -36.0)]);
+        assert!((v + 23.0).abs() < 0.1, "{v}");
+        let v = of(&[tone(2.0, -20.0), vec![0.0; 10 * 96_000]]);
+        assert!((v + 20.0).abs() < 0.6, "{v}");
+        // Plus court qu'un bloc.
+        assert!((of(&[tone(0.2, -20.0)]) + 20.0).abs() < 0.3);
+        assert_eq!(of(&[vec![0.0; 96_000]]), SILENT);
+        assert_eq!(of(&[]), SILENT);
+    }
 
     /// Un son fait d'une fonction de l'image.
     struct Gen {

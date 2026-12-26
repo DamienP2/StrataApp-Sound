@@ -21,11 +21,24 @@ export async function api<T = unknown>(method: string, path: string, body?: unkn
   return (text ? JSON.parse(text) : undefined) as T;
 }
 
-/** Un fichier envoyé tel quel (transcodé par le serveur). */
-export async function upload<T>(file: File): Promise<T> {
-  const res = await fetch(`/api/sounds?name=${encodeURIComponent(file.name)}`, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/octet-stream' }, body: file });
-  if (!res.ok) throw new ApiError(res.status, (await res.text()) || res.statusText);
-  return (await res.json()) as T;
+/** Un fichier envoyé tel quel (transcodé par le serveur) ; `onPart` : la part envoyée, 0 à 1. */
+export function upload<T>(file: File, onPart?: (p: number) => void): Promise<T> {
+  return new Promise((ok, no) => {
+    const x = new XMLHttpRequest();
+    x.open('POST', `/api/sounds?name=${encodeURIComponent(file.name)}`);
+    x.setRequestHeader('Content-Type', 'application/octet-stream');
+    x.upload.onprogress = (e) => e.lengthComputable && onPart?.(e.loaded / e.total);
+    x.onerror = () => no(new ApiError(0, 'the server does not answer'));
+    x.onload = () => {
+      if (x.status < 200 || x.status > 299) return no(new ApiError(x.status, x.responseText || x.statusText));
+      try {
+        ok(JSON.parse(x.responseText) as T);
+      } catch (e) {
+        no(e as Error);
+      }
+    };
+    x.send(file);
+  });
 }
 
 const FR: Record<string, string> = {
@@ -40,6 +53,7 @@ const FR: Record<string, string> = {
   'the sound storage is full': 'Stockage plein',
   'only sound files': 'Seulement des fichiers son (pas de vidéo)',
   'this page is locked': 'Page verrouillée',
+  'this page is full': 'Page pleine',
 };
 
 /** Une erreur dite à la personne, en français. */

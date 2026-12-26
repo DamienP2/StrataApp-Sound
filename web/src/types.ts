@@ -37,6 +37,7 @@ export interface Sound {
   frames: number;
   size: number;
   created: number;
+  lufs?: number | null;
   peaks: number[];
 }
 

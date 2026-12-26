@@ -41,6 +41,7 @@ pub fn routes() -> Router<Arc<App>> {
             put(put_cart).delete(delete_cart),
         )
         .route("/api/ui/pages/{id}/carts/{slot}/end", put(cart_end))
+        .route("/api/ui/pages/{id}/carts/{slot}/move", post(move_cart))
         .route("/api/ui/pages/{id}/swap", post(swap))
         .route(
             "/api/sounds",
@@ -335,6 +336,29 @@ async fn swap(
         .map_err(err)?;
     s.touch();
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct MoveBody {
+    page: String,
+    /// La case ; None : la première libre.
+    slot: Option<usize>,
+}
+
+/// Une cartouche glissée vers une autre page.
+async fn move_cart(
+    State(s): State<Arc<App>>,
+    UrlPath((id, slot)): UrlPath<(String, usize)>,
+    me: User,
+    Json(b): Json<MoveBody>,
+) -> ApiResult<Json<Value>> {
+    need(&s, &me, "sound.edit")?;
+    let slot = s
+        .pages
+        .update(|l| pages::move_cart(l, (&id, slot), (&b.page, b.slot)))
+        .map_err(err)?;
+    s.touch();
+    Ok(Json(json!({ "slot": slot })))
 }
 
 /// Exploiter ou préparer : poser le verrou antenne, choisir LOOP ou STOP.

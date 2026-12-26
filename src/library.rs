@@ -10,7 +10,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use crate::mixer::{Pcm, CH, RATE};
+use crate::mixer::{Loudness, Pcm, CH, RATE};
 
 /// Le nombre de crêtes gardées par son.
 pub const PEAKS: usize = 240;
@@ -29,6 +29,8 @@ pub struct Sound {
     pub created: u64,
     /// Les crêtes (0 à 255), `PEAKS` en tout.
     pub peaks: Vec<u8>,
+    /// La sonie du son entier (LUFS) ; None : pas encore mesurée (importé avant la 0.3).
+    pub lufs: Option<f32>,
 }
 
 /// L'en-tête d'un WAV stéréo 48 kHz en float 32 bits de `frames` images.
@@ -214,6 +216,35 @@ impl Library {
         FilePcm::open(&self.path(&s)).map(Arc::new)
     }
 
+    /// Mesure la sonie d'un son qui n'en a pas encore ; faux : il n'en reste plus. Un fichier
+    /// illisible compte pour muet (pas repris sans fin).
+    pub fn measure_one(&self) -> bool {
+        let Some(s) = self.list().into_iter().find(|s| s.lufs.is_none()) else {
+            return false;
+        };
+        let mut loud = Loudness::default();
+        if let Ok(p) = FilePcm::open(&self.path(&s)) {
+            let mut buf = vec![0f32; RATE as usize * CH];
+            let mut at = 0;
+            loop {
+                let n = p.read(at, &mut buf);
+                if n == 0 {
+                    break;
+                }
+                loud.push(&buf[..n * CH]);
+                at += n as u64;
+            }
+        }
+        let mut l = self.list.lock().unwrap();
+        if let Some(x) = l.iter_mut().find(|x| x.id == s.id) {
+            x.lufs = Some(loud.lufs());
+        }
+        if let Err(e) = self.save(&l) {
+            tracing::warn!("sounds.json: {e}");
+        }
+        true
+    }
+
     pub fn rename(&self, id: &str, name: &str) -> Result<Sound, String> {
         let mut l = self.list.lock().unwrap();
         let s = l.iter_mut().find(|s| s.id == id).ok_or("no such sound")?;
@@ -254,6 +285,7 @@ impl Library {
             size: data.len() as u64,
             created: now_ms(),
             peaks: vec![128; PEAKS],
+            lufs: None,
         };
         let mut l = self.list.lock().unwrap();
         l.push(s.clone());
@@ -289,7 +321,7 @@ impl Library {
             }
             s
         });
-        let res = (|| -> Result<(u64, Vec<f32>), String> {
+        let res = (|| -> Result<(u64, Vec<f32>, f32), String> {
             let out = std::fs::File::create(&path).map_err(|e| e.to_string())?;
             let mut w = std::io::BufWriter::new(out);
             w.write_all(&wav_header(0)).map_err(|e| e.to_string())?;
@@ -298,6 +330,7 @@ impl Library {
             let mut rest: Vec<u8> = Vec::new();
             let (mut frames, mut peak, mut n) = (0u64, 0f32, 0u64);
             let mut coarse = Vec::new();
+            let mut loud = Loudness::default();
             let bucket = RATE / 10;
             loop {
                 let k = stdout.read(&mut buf).map_err(|e| e.to_string())?;
@@ -308,9 +341,12 @@ impl Library {
                 let whole = rest.len() / (CH * 4) * (CH * 4);
                 w.write_all(&rest[..whole]).map_err(|e| e.to_string())?;
                 for f in rest[..whole].as_chunks::<{ CH * 4 }>().0 {
-                    for c in f.as_chunks::<4>().0 {
-                        peak = peak.max(f32::from_le_bytes(*c).abs());
+                    let mut pair = [0f32; CH];
+                    for (x, c) in pair.iter_mut().zip(f.as_chunks::<4>().0) {
+                        *x = f32::from_le_bytes(*c);
+                        peak = peak.max(x.abs());
                     }
+                    loud.push(&pair);
                     n += 1;
                     if n == bucket {
                         coarse.push(peak);
@@ -327,7 +363,7 @@ impl Library {
             out.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
             out.write_all(&wav_header(frames))
                 .map_err(|e| e.to_string())?;
-            Ok((frames, coarse))
+            Ok((frames, coarse, loud.lufs()))
         })();
         let ok = child.wait().map(|s| s.success()).unwrap_or(false);
         let detail = errors.join().unwrap_or_default();
@@ -335,7 +371,7 @@ impl Library {
             let _ = std::fs::remove_file(&path);
             Err(m)
         };
-        let (frames, coarse) = match res {
+        let (frames, coarse, loud) = match res {
             Ok(v) => v,
             Err(e) => return fail(e),
         };
@@ -352,6 +388,7 @@ impl Library {
             size: HEADER + frames * CH as u64 * 4,
             created: now_ms(),
             peaks: reduce(&coarse),
+            lufs: Some(loud),
         };
         let mut l = self.list.lock().unwrap();
         l.push(s.clone());
@@ -370,6 +407,23 @@ mod tests {
         assert!(!pictures(mp3));
         let mp4 = "  Stream #0:0[0x1](und): Video: h264 (High), yuv420p, 1920x1080, 25 fps\n  Stream #0:1[0x2](und): Audio: aac (LC), 48000 Hz, stereo\n";
         assert!(pictures(mp4));
+    }
+
+    #[test]
+    fn an_older_sound_is_measured_once() {
+        let dir = std::env::temp_dir().join(format!("strata-sound-lufs-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let lib = Library::open(dir.join("sounds"), &dir);
+        lib.add_pcm("a", "A", &[0.1; 2 * 48_000]).unwrap();
+        lib.add_pcm("b", "B", &[0.0; 2 * 48_000]).unwrap();
+        std::fs::remove_file(lib.path(&lib.get("b").unwrap())).unwrap();
+        assert!(lib.measure_one() && lib.measure_one() && !lib.measure_one());
+        assert!(Library::open(dir.join("sounds"), &dir)
+            .list()
+            .iter()
+            .all(|s| s.lufs.is_some()));
+        assert_eq!(lib.get("b").unwrap().lufs, Some(crate::mixer::SILENT));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

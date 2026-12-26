@@ -6,9 +6,10 @@
 import { useState, type DragEvent, type MouseEvent } from 'react';
 import { confirmDialog, openContextMenu } from '@strata/ui';
 import { call } from './api';
+import { ArrowDownToLine, Repeat } from 'lucide-react';
 import { Headphones, Next } from './icons';
 import { listenCart, usePhones } from './phones';
-import { sendFiles, soundFiles } from './uploads';
+import { sendFiles, soundFiles, useUploads } from './uploads';
 import { color, mmss, span } from './util';
 import { Wave } from './Wave';
 import type { Cart, Deck, End, Page, Sound } from './types';
@@ -29,7 +30,19 @@ interface Props {
 }
 
 export const SOUND_TYPE = 'application/x-strata-sound';
-const SLOT_TYPE = 'application/x-strata-slot';
+export const SLOT_TYPE = 'application/x-strata-slot';
+const has = (e: DragEvent, t: string) => e.dataTransfer.types.includes(t);
+/** Ce qu'une page accepte : un son, des fichiers, une cartouche. */
+export const droppable = (e: DragEvent) => has(e, SOUND_TYPE) || has(e, 'Files') || has(e, SLOT_TYPE);
+/** Les cases libres d'une page, à partir de `from`. */
+export function freeSlots(page: Page, from = 0) {
+  const [cols, rows] = page.layout.split('x').map(Number);
+  return Array.from({ length: cols * rows }, (_, i) => i).filter((i) => i >= from && !page.carts.some((c) => c.slot === i));
+}
+/** Des fichiers sur une page : posés un par case. */
+export function dropFiles(page: Page, slots: number[], files: File[], sounds: Map<string, Sound>) {
+  return sendFiles(files, { page: page.id, slots: slots.slice(0, files.length), put: (slot, s) => putSound(page, slot, s, sounds) });
+}
 
 /** Pose un son dans une case : une nouvelle cartouche, ou le son d'une cartouche remplacé. */
 export function putSound(page: Page, slot: number, s: Sound, sounds: Map<string, Sound>) {
@@ -42,11 +55,16 @@ export function putSound(page: Page, slot: number, s: Sound, sounds: Map<string,
 
 export function Grid({ page, sounds, decks, cued, edit, canEdit, canUse, air, onPlay, onOpen }: Props) {
   const [over, setOver] = useState<number | null>(null);
+  /** Combien de sons tombent (des fichiers : un par case libre à partir de celle-ci). */
+  const [count, setCount] = useState(1);
+  /** Une cartouche glissée : elle échange sa place. */
+  const [swap, setSwap] = useState(false);
+  const uploads = useUploads((s) => s.names);
   const heard = usePhones((s) => s.cart);
   const [cols, rows] = page.layout.split('x').map(Number);
   const n = cols * rows;
   const editable = canEdit && !page.locked;
-  const dropOk = (e: DragEvent) => editable && (e.dataTransfer.types.includes(SOUND_TYPE) || e.dataTransfer.types.includes('Files') || (edit && e.dataTransfer.types.includes(SLOT_TYPE)));
+  const dropOk = (e: DragEvent) => editable && droppable(e);
   const drop = async (e: DragEvent, slot: number) => {
     e.preventDefault();
     e.stopPropagation();
@@ -57,18 +75,12 @@ export function Grid({ page, sounds, decks, cued, edit, canEdit, canUse, air, on
     if (id) {
       const s = sounds.get(id);
       if (s) await putSound(page, slot, s, sounds);
-    } else if (from !== '') {
-      if (Number(from) !== slot) await call('POST', `/api/ui/pages/${page.id}/swap`, { a: Number(from), b: slot });
+    } else if (from) {
+      const [p, a] = JSON.parse(from) as [string, number];
+      if (p !== page.id || a !== slot) await call('POST', `/api/ui/pages/${p}/carts/${a}/move`, { page: page.id, slot });
     } else {
-      const got = await sendFiles(soundFiles(e.dataTransfer.files));
-      const all = new Map([...sounds, ...got.map((s) => [s.id, s] as const)]);
-      // Le premier sur cette case, les suivants sur les cases vides d'après.
-      const free = Array.from({ length: n }, (_, i) => i).filter((i) => i > slot && !page.carts.some((c) => c.slot === i));
-      for (const [i, s] of got.entries()) {
-        const at = i === 0 ? slot : free[i - 1];
-        if (at === undefined) break;
-        await putSound(page, at, s, all);
-      }
+      // Le premier sur cette case, les suivants sur les cases libres d'après.
+      await dropFiles(page, [slot, ...freeSlots(page, slot + 1)], soundFiles(e.dataTransfer.files), sounds);
     }
   };
   const menu = (e: MouseEvent, c: Cart) => {
@@ -89,8 +101,9 @@ export function Grid({ page, sounds, decks, cued, edit, canEdit, canUse, air, on
     if (c.end !== end) void call('PUT', `/api/ui/pages/${page.id}/carts/${c.slot}/end`, { end });
   };
   const small = rows >= 5;
+  const targets = over === null ? [] : [over, ...freeSlots(page, over + 1)].slice(0, count);
   return (
-    <div className={`grid${air ? '' : ' prep'}`} lang="fr" style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`, gridTemplateRows: `repeat(${rows}, minmax(0, 1fr))` }}>
+    <div className={`grid${air ? '' : ' prep'}${over === null ? '' : ' drag'}`} lang="fr" style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`, gridTemplateRows: `repeat(${rows}, minmax(0, 1fr))` }}>
       {Array.from({ length: n }, (_, slot) => {
         const c = page.carts.find((x) => x.slot === slot);
         const dnd = {
@@ -98,49 +111,73 @@ export function Grid({ page, sounds, decks, cued, edit, canEdit, canUse, air, on
             if (!dropOk(e)) return;
             e.preventDefault();
             setOver(slot);
+            setCount(has(e, 'Files') ? Math.max(1, e.dataTransfer.items.length) : 1);
+            setSwap(has(e, SLOT_TYPE));
           },
-          onDragLeave: () => setOver((o) => (o === slot ? null : o)),
+          // Passer sur ce que montre la case n'est pas la quitter.
+          onDragLeave: (e: DragEvent) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOver((o) => (o === slot ? null : o));
+          },
           onDrop: (e: DragEvent) => void drop(e, slot),
         };
+        const at = targets.indexOf(slot);
+        const drop1 = at >= 0 && (
+          <div className="fall">
+            <ArrowDownToLine size={18} />
+            {c ? (swap ? 'Échanger' : 'Remplacer') : count > 1 ? at + 1 : null}
+          </div>
+        );
+        const up = uploads.find((u) => u.page === page.id && u.slot === slot);
         if (!c) {
           return (
-            <div key={slot} className={`pad new${editable ? '' : ' idle'}${over === slot ? ' over' : ''}`} onClick={() => editable && onOpen(slot)} {...dnd}>
-              {editable && <span>+</span>}
+            <div key={slot} className={`pad new${editable ? '' : ' idle'}${edit ? ' edit' : ''}${at >= 0 ? ' over' : ''}${up ? ' up' : ''}`} onClick={() => editable && !up && onOpen(slot)} {...dnd}>
+              {up ? (
+                <>
+                  <b>{up.name}</b>
+                  <i style={{ width: `${(up.pct ?? 0) * 100}%` }} />
+                </>
+              ) : (
+                drop1 || (editable && <span>+</span>)
+              )}
             </div>
           );
         }
         const s = sounds.get(c.sound);
         const name = c.name || s?.name || '—';
         const { start, end, file, dur } = span(c, s);
-        const d = [...decks].reverse().find((x) => x.page === page.id && x.cart === c.id);
+        const d = [...decks].reverse().find((x) => x.cart === c.id);
         const p = d && d.durMs > 0 ? d.posMs / d.durMs : 0;
+        const left = d ? d.durMs - d.posMs : 0;
         const ready = !d && cued.some(([pg, sl]) => pg === page.id && sl === slot);
+        const loop = c.end === 'loop';
         return (
           <div
             key={slot}
-            className={`pad${d ? ' play' : ''}${s ? '' : ' none'}${edit ? ' edit' : ''}${small ? ' small' : ''}${over === slot ? ' over' : ''}`}
+            className={`pad${d ? ' play' : ''}${s ? '' : ' none'}${edit ? ' edit' : ''}${small ? ' small' : ''}${at >= 0 ? ' over' : ''}`}
             style={{ ['--c' as string]: color(c.color) }}
             draggable={edit && editable}
-            onDragStart={(e) => e.dataTransfer.setData(SLOT_TYPE, String(slot))}
+            onDragStart={(e) => e.dataTransfer.setData(SLOT_TYPE, JSON.stringify([page.id, slot]))}
             onClick={() => (edit ? onOpen(slot) : onPlay(slot))}
             onContextMenu={(e) => menu(e, c)}
             {...dnd}
           >
-            <div className="tint" />
             {d && <div className="prog" style={{ width: `${p * 100}%` }} />}
             <div className="hd">
-              <span className="dot" />
-              {d ? d.paused ? <span className="tag">PAUSE</span> : <span className="tag on">ON</span> : ready ? <span className="tag">PRÊT</span> : null}
+              <b>{name}</b>
               {c.key && <span className="cap">{c.key}</span>}
             </div>
-            <b>{name}</b>
-            <div className="wv">{s && <Wave peaks={s.peaks} bars={48} h={22} from={file ? start / file : 0} to={file ? end / file : 1} progress={p} />}</div>
+            <div className="wv">{s && <Wave peaks={s.peaks} bars={56} h={30} from={file ? start / file : 0} to={file ? end / file : 1} progress={p} head={false} />}</div>
             <div className="ft">
-              <span className="t">{d ? `−${mmss(d.durMs - d.posMs, true)}` : s ? mmss(dur) : '—'}</span>
+              <span className={`t${d && !d.loop && left < 10_000 ? ' end' : ''}`}>{d ? `−${mmss(left, true)}` : s ? mmss(dur) : '—'}</span>
+              {d?.paused ? <span className="tag">PAUSE</span> : ready ? <span className="tag">PRÊT</span> : null}
+              <span className="sp" />
               {c.then && <Next />}
+              <button type="button" className={`pb${loop ? ' on' : ''}`} title="Boucle" aria-label="Boucle" aria-pressed={loop} disabled={!canUse} onClick={(e) => setEnd(e, c, loop ? 'stop' : 'loop')}>
+                <Repeat size={13} />
+              </button>
               <button
                 type="button"
-                className={`hp${heard === c.id ? ' on' : ''}`}
+                className={`pb hp${heard === c.id ? ' on' : ''}`}
                 title="Casque"
                 aria-label="Casque"
                 disabled={!s}
@@ -152,13 +189,7 @@ export function Grid({ page, sounds, decks, cued, edit, canEdit, canUse, air, on
                 <Headphones />
               </button>
             </div>
-            <div className="ends">
-              {(['loop', 'stop'] as End[]).map((v) => (
-                <button key={v} type="button" className={`eb${c.end === v ? ' on' : ''}`} disabled={!canUse} onClick={(e) => setEnd(e, c, v)}>
-                  {v.toUpperCase()}
-                </button>
-              ))}
-            </div>
+            {drop1}
           </div>
         );
       })}

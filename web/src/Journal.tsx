@@ -55,14 +55,7 @@ export function Journal({ me }: { me: Me }) {
   };
   return (
     <main className="center log">
-      <div className="ph">
-        <div>
-          <h1>Journal</h1>
-          <p>
-            {list.length} diffusion{list.length > 1 ? 's' : ''}
-          </p>
-        </div>
-        <div className="sp" />
+      <div className="bar pad0">
         <div className="segmented">
           {SPANS.map(([v, label]) => (
             <button key={v} type="button" className={days === v ? 'on' : ''} onClick={() => setDays(v)}>
@@ -70,6 +63,7 @@ export function Journal({ me }: { me: Me }) {
             </button>
           ))}
         </div>
+        <span className="sp" />
         <button type="button" className="btn" disabled={!list.length} onClick={csv}>
           CSV
         </button>

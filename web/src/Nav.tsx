@@ -1,17 +1,43 @@
-// La colonne de gauche : les pages (leur nombre de cartouches, un point rouge quand une des
-// leurs joue, un cadenas sous le verrou antenne), ou la bibliothèque (les sons importés, à glisser sur une cartouche).
-import { useRef, useState, type MouseEvent } from 'react';
-import { LoaderCircle } from 'lucide-react';
+// Les pages en onglets (leur nombre de cartouches, un point rouge quand une des leurs joue, un
+// cadenas sous le verrou antenne ; on y glisse un son, des fichiers ou une cartouche : l'onglet
+// s'ouvre, ou prend la première case libre), et, pour modifier, les sons à glisser sur la grille.
+import { useEffect, useRef, useState, type DragEvent, type MouseEvent } from 'react';
+import { LoaderCircle, Plus } from 'lucide-react';
 import { confirmDialog, openContextMenu, promptDialog } from '@strata/ui';
 import { api, call, report } from './api';
 import { Lock, Play } from './icons';
 import { stopPhones } from './phones';
-import { SOUND_TYPE } from './Grid';
+import { SLOT_TYPE, SOUND_TYPE, dropFiles, droppable, freeSlots, putSound } from './Grid';
 import { sendFiles, soundFiles, useUploads } from './uploads';
 import { mmss } from './util';
 import type { Deck, Page, Sound } from './types';
 
-export function PagesNav({ pages, current, decks, canEdit, onPick }: { pages: Page[]; current?: string; decks: Deck[]; canEdit: boolean; onPick: (id: string) => void }) {
+export function PagesNav({ pages, sounds, current, decks, canEdit, onPick }: { pages: Page[]; sounds: Map<string, Sound>; current?: string; decks: Deck[]; canEdit: boolean; onPick: (id: string) => void }) {
+  const [over, setOver] = useState<string | null>(null);
+  // Tenu une demi-seconde au-dessus d'un onglet : la page s'ouvre, pour choisir la case.
+  useEffect(() => {
+    if (!over || over === current) return;
+    const id = setTimeout(() => onPick(over), 500);
+    return () => clearTimeout(id);
+  }, [over]);
+  const drop = async (e: DragEvent, p: Page) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setOver(null);
+    const id = e.dataTransfer.getData(SOUND_TYPE);
+    const from = e.dataTransfer.getData(SLOT_TYPE);
+    const free = freeSlots(p);
+    if (from) {
+      const [a, slot] = JSON.parse(from) as [string, number];
+      if (a !== p.id) await call('POST', `/api/ui/pages/${a}/carts/${slot}/move`, { page: p.id });
+    } else if (id) {
+      const s = sounds.get(id);
+      if (!free.length) report(new Error('this page is full'));
+      else if (s) await putSound(p, free[0], s, sounds);
+    } else {
+      await dropFiles(p, free, soundFiles(e.dataTransfer.files), sounds);
+    }
+  };
   const add = async () => {
     const name = await promptDialog({ title: 'Nouvelle page', label: 'Nom', confirm: 'Créer' });
     if (!name?.trim()) return;
@@ -42,22 +68,34 @@ export function PagesNav({ pages, current, decks, canEdit, onPick }: { pages: Pa
     ]);
   };
   return (
-    <nav className="nav">
-      <div className="sec">Pages</div>
+    <div className="st-ltabs top pages">
       {pages.map((p) => (
-        <button key={p.id} type="button" className={`ni${p.id === current ? ' on' : ''}`} onClick={() => onPick(p.id)} onContextMenu={(e) => menu(e, p)}>
-          <span className="g">{p.name}</span>
-          {p.locked && <Lock />}
+        <button
+          key={p.id}
+          type="button"
+          className={`${p.id === current ? 'on' : ''}${over === p.id ? ' over' : ''}`}
+          onClick={() => onPick(p.id)}
+          onContextMenu={(e) => menu(e, p)}
+          onDragOver={(e) => {
+            if (!canEdit || p.locked || !droppable(e)) return;
+            e.preventDefault();
+            setOver(p.id);
+          }}
+          onDragLeave={(e) => !e.currentTarget.contains(e.relatedTarget as Node | null) && setOver((o) => (o === p.id ? null : o))}
+          onDrop={(e) => canEdit && !p.locked && void drop(e, p)}
+        >
           {decks.some((d) => d.page === p.id) && <span className="pl" />}
+          {p.name}
+          {p.locked && <Lock />}
           <small>{p.carts.length}</small>
         </button>
       ))}
       {canEdit && (
-        <button type="button" className="ni add" onClick={() => void add()}>
-          + Nouvelle page
+        <button type="button" className="add" title="Nouvelle page" aria-label="Nouvelle page" onClick={() => void add()}>
+          <Plus size={15} />
         </button>
       )}
-    </nav>
+    </div>
   );
 }
 

@@ -4,7 +4,7 @@ import { create } from 'zustand';
 import { report, upload } from './api';
 import type { Sound } from './types';
 
-export const useUploads = create<{ names: { key: number; name: string }[] }>(() => ({ names: [] }));
+export const useUploads = create<{ names: { key: number; name: string; page?: string; slot?: number; pct?: number }[] }>(() => ({ names: [] }));
 
 let n = 0;
 const AUDIO = /\.(wav|wave|mp3|aac|m4a|flac|ogg|oga|opus|aif|aiff|mp2|wma|ac3|caf)$/i;
@@ -17,19 +17,33 @@ export function soundFiles(l: FileList | File[] | null | undefined): File[] {
   return ok;
 }
 
-/** Envoie des fichiers, un à la fois ; rend les sons importés. */
-export async function sendFiles(files: File[]): Promise<Sound[]> {
+/** Où vont des fichiers déposés sur une page : une case chacun, posés dès qu'ils sont importés. */
+export interface Place {
+  page: string;
+  slots: number[];
+  put: (slot: number, s: Sound) => Promise<unknown>;
+}
+
+/** Envoie des fichiers, un à la fois ; rend les sons importés. Ceux qui n'ont pas de case restent
+ *  dans la bibliothèque. */
+export async function sendFiles(files: File[], place?: Place): Promise<Sound[]> {
   const out: Sound[] = [];
-  const keys = files.map((f) => ({ key: ++n, name: f.name.replace(/\.[^.]+$/, '') }));
+  const keys = files.map((f, i) => ({ key: ++n, name: f.name.replace(/\.[^.]+$/, ''), page: place?.page, slot: place?.slots[i], pct: 0 }));
   useUploads.setState((s) => ({ names: [...s.names, ...keys] }));
+  const set = (key: number, pct: number) => useUploads.setState((s) => ({ names: s.names.map((x) => (x.key === key ? { ...x, pct } : x)) }));
   for (const [i, f] of files.entries()) {
     try {
-      out.push(await upload<Sound>(f));
+      const s = await upload<Sound>(f, (p) => set(keys[i].key, p));
+      out.push(s);
+      const slot = place?.slots[i];
+      if (slot !== undefined) await place?.put(slot, s);
     } catch (e) {
       report(e);
     } finally {
       useUploads.setState((s) => ({ names: s.names.filter((x) => x.key !== keys[i].key) }));
     }
   }
+  const left = place ? out.length - place.slots.length : 0;
+  if (left > 0) toast(left > 1 ? `${left} sons dans la bibliothèque : plus de case libre` : 'Un son dans la bibliothèque : plus de case libre');
   return out;
 }

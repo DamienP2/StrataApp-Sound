@@ -529,6 +529,14 @@ async fn main() {
         std::thread::spawn(move || dests::Dests::run(a));
         let a = app.clone();
         std::thread::spawn(move || osc::run(a));
+        // Le niveau des sons importés avant qu'il soit mesuré, l'un après l'autre.
+        let a = app.clone();
+        std::thread::spawn(move || {
+            while a.lib.measure_one() {
+                a.touch();
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+        });
         // MXL ouvert ici : le Core peut tarder à répondre, et le fil d'une régie n'attend pas.
         let a = app.clone();
         std::thread::spawn(move || loop {
