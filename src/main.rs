@@ -529,12 +529,10 @@ async fn main() {
         std::thread::spawn(move || dests::Dests::run(a));
         let a = app.clone();
         std::thread::spawn(move || osc::run(a));
-        // MXL ouvert dès qu'une régie a une sortie (ici : le Core peut tarder à répondre).
+        // MXL ouvert ici : le Core peut tarder à répondre, et le fil d'une régie n'attend pas.
         let a = app.clone();
         std::thread::spawn(move || loop {
-            if a.rooms().iter().any(|r| a.dests.has(r)) {
-                a.mxl();
-            }
+            a.mxl();
             std::thread::sleep(std::time::Duration::from_secs(2));
         });
     }

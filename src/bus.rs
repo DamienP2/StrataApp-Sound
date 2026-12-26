@@ -195,12 +195,8 @@ impl Engine {
         self.conf = c;
     }
 
-    /// Le flux MXL, ouvert quand le Core a donné une sortie à la régie (fermé sinon).
+    /// Le flux MXL, toujours écrit : une sortie du Core ou un autre plugin le prend quand il veut.
     fn open(&mut self) -> Option<String> {
-        if !self.app.dests.has(&self.room) {
-            self.out = None;
-            return None;
-        }
         if self.out.is_some() {
             return None;
         }

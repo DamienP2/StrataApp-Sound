@@ -42,14 +42,16 @@ pub fn held(listed: &[Value], rooms: &[(String, String)]) -> BTreeMap<String, St
 }
 
 /// `GET /strata/outputs` : les régies, chacune un canal du Core ; `outputs` : sa sortie d'avant,
-/// que le Core reprend.
+/// que le Core reprend ; `flow` : le flux de la régie (son son : `<flux>/audio`), une source pour les
+/// autres plugins.
 pub fn channels(app: &App) -> Value {
+    let flows = app.flows();
     let l: Vec<Value> = app
         .room_outputs()
         .into_iter()
         .map(|(room, o)| {
             let before: Vec<String> = if o.is_empty() { vec![] } else { vec![o] };
-            json!({ "id": room, "name": room, "many": true, "outputs": before })
+            json!({ "id": room, "name": room, "many": true, "outputs": before, "flow": flows.get(&room) })
         })
         .collect();
     json!({ "channels": l })
