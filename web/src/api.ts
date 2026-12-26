@@ -55,6 +55,9 @@ const FR: Record<string, string> = {
   'this page is locked': 'Page verrouillée',
   'this sound is used on a locked page': 'Son utilisé sur une page verrouillée',
   'this page is full': 'Page pleine',
+  'this page belongs to another control room': 'Page d’une autre régie',
+  'changed by someone else since': 'Modifié depuis par quelqu’un d’autre',
+  'too many groups': 'Trop de groupes',
 };
 
 /** Une erreur dite à la personne, en français. */

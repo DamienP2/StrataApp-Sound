@@ -10,7 +10,7 @@
 //! - `GET /api/state`, `GET /api/pages`, `GET /api/events` (WebSocket : l'état à chaque
 //!   changement).
 //!
-//! `?room=` choisit la régie (son nom ou `regie-a`), sinon la première. Les mêmes commandes
+//! `?room=` choisit la régie (son nom ou `regie-a`), sinon celle de la page, sinon la première. Les mêmes commandes
 //! arrivent par OSC (`osc`).
 use axum::{
     extract::{
@@ -127,6 +127,23 @@ pub fn room_of(s: &App, room: &str) -> Result<Arc<Bus>, String> {
         .ok_or("no such control room".into())
 }
 
+pub const ELSEWHERE: &str = "this page belongs to another control room";
+
+/// La régie où agit une commande sur une page : celle nommée, sinon celle de la page, sinon la
+/// première.
+pub fn room_for(s: &App, room: &str, page: &str) -> Result<Arc<Bus>, String> {
+    let p = s.pages.resolve(page).ok_or("no such page")?;
+    if room.trim().is_empty() {
+        return room_of(s, &s.page_room(&p).unwrap_or_default());
+    }
+    let b = room_of(s, room)?;
+    if s.page_in(&p, &b.room) {
+        Ok(b)
+    } else {
+        Err(ELSEWHERE.into())
+    }
+}
+
 /// LOOP ou STOP d'une cartouche : gardé avec elle, et la lecture en cours suit. Pas soumis au
 /// verrou antenne (c'est de l'exploitation).
 pub fn set_end(s: &App, page: &str, slot: usize, end: End) -> Result<(), String> {
@@ -214,7 +231,7 @@ async fn cart(
 ) -> ApiResult<Json<Value>> {
     check(&s, &h, &q)?;
     let act = Act::parse(&cmd, &q.mode, q.ms).map_err(fail)?;
-    let bus = room_of(&s, &q.room).map_err(fail)?;
+    let bus = room_for(&s, &q.room, &page).map_err(fail)?;
     tracing::info!("api: {cmd} {page}/{slot} on {}", bus.room);
     run_cart(&s, &bus, &page, &slot, act, api_who("api")).map_err(fail)?;
     Ok(ok())
@@ -247,13 +264,14 @@ async fn select(
     Query(q): Query<Q>,
 ) -> ApiResult<Json<Value>> {
     check(&s, &h, &q)?;
-    let bus = room_of(&s, &q.room).map_err(fail)?;
+    let bus = room_for(&s, &q.room, &id).map_err(fail)?;
     select_page(&s, &bus, &id).map_err(fail)?;
     Ok(ok())
 }
 
 /// Les pages et leurs cartouches, telles que les désigne l'API.
 fn pages_view(s: &App) -> Vec<Value> {
+    let groups = s.pages.groups();
     s.pages
         .list()
         .iter()
@@ -276,13 +294,14 @@ fn pages_view(s: &App) -> Vec<Value> {
                         "end": c.end,
                         "then": c.then,
                         "click": c.click,
+                        "group": groups.iter().find(|g| g.id == c.group).map_or("", |g| g.name.as_str()),
                         "gainDb": c.level_db,
                         "fadeInMs": c.fade_in_ms,
                         "fadeOutMs": c.fade_out_ms,
                     })
                 })
                 .collect();
-            json!({ "id": p.id, "name": p.name, "layout": p.layout, "locked": p.locked, "carts": carts })
+            json!({ "id": p.id, "name": p.name, "layout": p.layout, "locked": p.locked, "room": s.page_room(p).unwrap_or_default(), "carts": carts })
         })
         .collect()
 }

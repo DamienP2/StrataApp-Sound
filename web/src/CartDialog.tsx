@@ -280,7 +280,7 @@ export function CartDialog({ page, pages, slot, sounds, groups, onClose }: { pag
           </label>
           <label>
             Groupe
-            <Dropdown value={c.group ?? ''} options={[{ value: '', label: 'Aucun' }, ...groups.map((g) => ({ value: g.id, label: g.name }))]} onChange={(group) => set({ group })} />
+            <Dropdown value={groups.some((g) => g.id === c.group) ? c.group! : ''} options={[{ value: '', label: 'Aucun' }, ...groups.map((g) => ({ value: g.id, label: g.name }))]} onChange={(group) => set({ group })} />
           </label>
         </div>
         <div className="row">

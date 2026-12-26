@@ -14,8 +14,9 @@ import { mmss } from './util';
 import type { Deck, Page, Sound } from './types';
 
 export function PagesNav({ pages: all, rooms, sounds, current, decks, canEdit, onPick }: { pages: Page[]; rooms: string[]; sounds: Map<string, Sound>; current?: string; decks: Deck[]; canEdit: boolean; onPick: (id: string) => void }) {
-  // Celles de la régie, puis celles de toutes.
-  const pages = [...all].sort((a, b) => Number(!a.room) - Number(!b.room));
+  // Celles de chaque régie, puis celles de toutes.
+  const rank = (p: Page) => (rooms.indexOf(p.room ?? '') + rooms.length + 1) % (rooms.length + 1);
+  const pages = [...all].sort((a, b) => rank(a) - rank(b));
   const [dialog, setDialog] = useState<Page | 'new' | null>(null);
   const [over, setOver] = useState<string | null>(null);
   // Tenu une demi-seconde au-dessus d'un onglet : la page s'ouvre, pour choisir la case.
@@ -62,9 +63,10 @@ export function PagesNav({ pages: all, rooms, sounds, current, decks, canEdit, o
     <div className="st-ltabs top pages">
       {pages.map((p, i) => (
         <Fragment key={p.id}>
-        {!p.room && i > 0 && pages[i - 1].room && <span className="cut" title="Toutes les régies" />}
+        {i > 0 && rank(p) !== rank(pages[i - 1]) && <span className="cut" />}
         <button
           type="button"
+          title={rooms.length > 1 ? rooms[rank(p)] ?? 'Toutes les régies' : undefined}
           className={`${p.id === current ? 'on' : ''}${over === p.id ? ' over' : ''}`}
           onClick={() => onPick(p.id)}
           onContextMenu={(e) => menu(e, p)}
@@ -88,7 +90,7 @@ export function PagesNav({ pages: all, rooms, sounds, current, decks, canEdit, o
           <Plus size={15} />
         </button>
       )}
-      {dialog && <PageDialog page={dialog === 'new' ? undefined : dialog} rooms={rooms} onClose={() => setDialog(null)} />}
+      {dialog && <PageDialog page={dialog === 'new' ? undefined : dialog} rooms={rooms} onDone={(p) => onPick(p.id)} onClose={() => setDialog(null)} />}
     </div>
   );
 }

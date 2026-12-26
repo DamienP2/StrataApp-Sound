@@ -81,6 +81,12 @@ fn decode(s: &str) -> String {
 }
 
 impl User {
+    /// Qui annule ce qu'il a fait : la personne, sur ce poste.
+    pub fn key(&self) -> String {
+        let st = self.station.as_ref().map_or("", |s| s.id.as_str());
+        format!("{}/{st}", self.id)
+    }
+
     pub fn from_headers(h: &axum::http::HeaderMap) -> Option<User> {
         let get = |k: &str| h.get(k).and_then(|v| v.to_str().ok()).map(str::to_string);
         let id = get("x-strata-user-id")?;

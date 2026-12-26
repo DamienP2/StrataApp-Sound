@@ -69,12 +69,30 @@ pub enum Mode {
     Single,
 }
 
+/// Un groupe de cartouches.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Group {
+    pub id: String,
+    pub name: String,
+    /// Une à la fois : une cartouche lancée arrête celles du groupe.
+    pub single: bool,
+    /// Le ducking : combien de dB en moins pendant qu'une autre joue (0 : aucun).
+    pub duck_db: f32,
+}
+
+/// Le temps que met le ducking à baisser, à remonter (images).
+const DUCK_DOWN: f32 = 0.2 * RATE as f32;
+const DUCK_UP: f32 = 0.8 * RATE as f32;
+
 /// Une cartouche à lancer.
 #[derive(Clone)]
 pub struct Spec {
     pub page: String,
     pub slot: usize,
     pub cart: String,
+    /// Son groupe (vide : aucun).
+    pub group: String,
     pub sound: String,
     pub name: String,
     pub color: String,
@@ -110,6 +128,9 @@ struct Voice {
     /// Le fader de la voix (linéaire) : voulu, et où il en est.
     fader: f32,
     fader_now: f32,
+    /// Le ducking (dB, 0 : aucun), et le gain où il en est.
+    duck: f32,
+    duck_now: f32,
     /// Un fondu de sortie en cours : ce qui reste, sur combien.
     fade: Option<(u64, u64)>,
     /// Un fondu demandé (pas un simple arrêt).
@@ -139,6 +160,8 @@ pub struct Deck {
     pub fading: bool,
     pub paused: bool,
     pub fader_db: f32,
+    /// Baissée par le ducking (dB).
+    pub duck_db: f32,
     /// Une autre cartouche part à sa fin.
     pub chain: bool,
 }
@@ -198,6 +221,8 @@ impl Voice {
             looping,
             fader: 1.0,
             fader_now: 1.0,
+            duck: 0.0,
+            duck_now: 1.0,
             fade: None,
             fading: false,
             done: false,
@@ -241,8 +266,9 @@ impl Voice {
     /// fini d'elle-même (sa fin, sans boucle).
     fn render(&mut self, out: &mut [f32], from: usize, scratch: &mut Vec<f32>) -> Option<usize> {
         let n = out.len() / CH;
-        let (g0, g1) = (self.fader_now, self.fader);
-        self.fader_now = g1;
+        let duck = gain(self.duck);
+        let (g0, g1) = (self.fader_now * self.duck_now, self.fader * duck);
+        (self.fader_now, self.duck_now) = (self.fader, duck);
         // En pause, silencieuse : elle attend (arrêtée pendant sa pause, elle part).
         if self.paused && self.pg <= 0.0 {
             self.done = self.fade.is_some();
@@ -332,6 +358,7 @@ impl Voice {
             fading: self.fading,
             paused: self.paused,
             fader_db: (db(self.fader) * 10.0).round() / 10.0,
+            duck_db: (self.duck * 10.0).round() / 10.0,
             chain: s.chain,
         }
     }
@@ -355,6 +382,7 @@ pub struct Mix {
     voices: Vec<Voice>,
     next_id: u64,
     pub mode: Mode,
+    pub groups: Vec<Group>,
     /// Le master (linéaire) : voulu, et où il en est.
     pub master: f32,
     master_now: f32,
@@ -369,6 +397,7 @@ impl Default for Mix {
             voices: Vec::new(),
             next_id: 1,
             mode: Mode::Overlay,
+            groups: Vec::new(),
             master: 1.0,
             master_now: 1.0,
             scratch: Vec::new(),
@@ -378,17 +407,65 @@ impl Default for Mix {
 }
 
 impl Mix {
-    /// Lance une cartouche (une seule à la fois : les autres s'arrêtent avec leur fondu).
+    pub fn with(groups: Vec<Group>) -> Mix {
+        Mix {
+            groups,
+            ..Mix::default()
+        }
+    }
+
+    /// Lance une cartouche (une seule à la fois, dans la régie ou dans son groupe : les autres
+    /// s'arrêtent avec leur fondu).
     pub fn play(&mut self, spec: Spec) -> u64 {
-        if self.mode == Mode::Single {
-            for v in self.voices.iter_mut().filter(|v| v.fade.is_none()) {
+        let all = self.mode == Mode::Single;
+        let group = self.group(&spec.group).is_some_and(|g| g.single);
+        for v in self.voices.iter_mut().filter(|v| v.fade.is_none()) {
+            if all || (group && v.spec.group == spec.group) {
                 v.stop_soft();
             }
         }
         let id = self.next_id;
         self.next_id += 1;
-        self.voices.push(Voice::new(id, spec));
+        let mut v = Voice::new(id, spec);
+        // Lancée sous une autre : déjà baissée.
+        v.duck = self.duck_of(&v).0;
+        v.duck_now = gain(v.duck);
+        self.voices.push(v);
         id
+    }
+
+    fn group(&self, id: &str) -> Option<&Group> {
+        self.groups.iter().find(|g| !id.is_empty() && g.id == id)
+    }
+
+    /// Le ducking voulu d'une voix (dB), et celui de son groupe. Une cartouche la baisse si elle
+    /// joue hors du groupe, sans être en train de s'arrêter ; pas celle d'un autre groupe qui se
+    /// baisse lui-même (deux tapis ne se baissent pas l'un l'autre).
+    fn duck_of(&self, v: &Voice) -> (f32, f32) {
+        let depth = self.group(&v.spec.group).map_or(0.0, |g| g.duck_db);
+        let under = depth < 0.0
+            && self.voices.iter().any(|o| {
+                o.id != v.id
+                    && o.fade.is_none()
+                    && !o.done
+                    && !o.paused
+                    && o.spec.group != v.spec.group
+                    && self.group(&o.spec.group).is_none_or(|g| g.duck_db >= 0.0)
+            });
+        (if under { depth } else { 0.0 }, depth)
+    }
+
+    /// Le ducking de chaque voix avance d'un bloc de `n` images.
+    fn duck(&mut self, n: usize) {
+        let want: Vec<(f32, f32)> = self.voices.iter().map(|v| self.duck_of(v)).collect();
+        for (v, (to, depth)) in self.voices.iter_mut().zip(want) {
+            let step = depth.min(-6.0).abs() * n as f32;
+            v.duck = if to < v.duck {
+                (v.duck - step / DUCK_DOWN).max(to)
+            } else {
+                (v.duck + step / DUCK_UP).min(to)
+            };
+        }
     }
 
     /// Les voix d'une cartouche qui jouent encore (pas en train de s'arrêter).
@@ -528,6 +605,7 @@ impl Mix {
     /// cartouche enchaînée finie : elle part à l'image près, dans le même bloc.
     pub fn render(&mut self, out: &mut [f32], next: &mut dyn FnMut(&Spec) -> Option<Spec>) {
         out.fill(0.0);
+        self.duck(out.len() / CH);
         let mut k = 0;
         let mut from: Vec<usize> = vec![0; self.voices.len()];
         while k < self.voices.len() {
@@ -1048,6 +1126,7 @@ mod tests {
             page: "p".into(),
             slot,
             cart: cart.into(),
+            group: String::new(),
             sound: "s".into(),
             name: cart.into(),
             color: "b".into(),
@@ -1154,6 +1233,78 @@ mod tests {
         assert_eq!(out[100 * CH], 0.5);
         assert_eq!(m.decks()[0].slot, 4);
         assert_eq!(m.decks()[0].pos_ms, ms(BLOCK as u64 - 100));
+    }
+
+    #[test]
+    fn groups_and_ducking() {
+        let group = |id: &str, single: bool, duck_db: f32| Group {
+            id: id.into(),
+            name: id.into(),
+            single,
+            duck_db,
+        };
+        let mut m = Mix {
+            groups: vec![
+                group("bed", true, -12.0),
+                group("rain", false, -6.0),
+                group("fx", false, 0.0),
+            ],
+            ..Mix::default()
+        };
+        let of = |cart: &str, g: &str, n: u64| Spec {
+            group: g.into(),
+            ..spec(cart, 0, n, |_| 0.5)
+        };
+        let run = |m: &mut Mix, blocks: usize| (0..blocks).for_each(|_| drop(block(m)));
+        let duck = |m: &Mix, cart: &str| {
+            let l = m.decks();
+            l.iter().find(|d| d.cart == cart).map(|d| d.duck_db)
+        };
+        m.play(of("bed1", "bed", 9_600_000));
+        m.play(of("rain", "rain", 9_600_000));
+        run(&mut m, 100);
+        // Deux groupes qui se baissent ne se baissent pas l'un l'autre.
+        assert_eq!((duck(&m, "bed1"), duck(&m, "rain")), (Some(0.0), Some(0.0)));
+        // Un bruitage d'une seconde : ils baissent en 200 ms, sans à-coup.
+        m.play(of("hit", "fx", RATE));
+        let mut last = 1.5f32;
+        for _ in 0..20 {
+            let out = block(&mut m);
+            for i in 0..BLOCK {
+                assert!((out[i * CH] - last).abs() < 0.001, "{} {last}", out[i * CH]);
+                last = out[i * CH];
+            }
+        }
+        assert_eq!(duck(&m, "bed1"), Some(-12.0));
+        assert_eq!(duck(&m, "rain"), Some(-6.0));
+        let want = 0.5 + 0.5 * gain(-12.0) + 0.5 * gain(-6.0);
+        assert!((last - want).abs() < 1e-3);
+        // Un autre tapis remplace le premier, et part déjà baissé ; la pluie reste.
+        m.play(of("bed2", "bed", 9_600_000));
+        run(&mut m, 2);
+        assert_eq!((duck(&m, "bed1"), duck(&m, "bed2")), (None, Some(-12.0)));
+        assert!(duck(&m, "rain").is_some() && duck(&m, "hit").is_some());
+        // Le bruitage fini, ils remontent en 800 ms.
+        run(&mut m, 79 + 40);
+        let up = duck(&m, "bed2").unwrap();
+        assert!(up < -5.0 && up > -7.0, "{up}");
+        run(&mut m, 42);
+        assert_eq!(duck(&m, "bed2"), Some(0.0));
+        // Une cartouche sans groupe les baisse aussi ; en pause ou en fondu, non.
+        let id = m.play(of("free", "", 9_600_000));
+        run(&mut m, 25);
+        assert_eq!(duck(&m, "bed2"), Some(-12.0));
+        m.pause(id, true);
+        run(&mut m, 85);
+        assert_eq!(duck(&m, "bed2"), Some(0.0));
+        // Le groupe réglé pendant la lecture : suivi.
+        m.pause(id, false);
+        m.groups[0].duck_db = -18.0;
+        run(&mut m, 25);
+        assert_eq!(duck(&m, "bed2"), Some(-18.0));
+        m.groups.clear();
+        run(&mut m, 250);
+        assert_eq!(duck(&m, "bed2"), Some(0.0));
     }
 
     #[test]

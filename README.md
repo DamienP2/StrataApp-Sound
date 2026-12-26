@@ -46,6 +46,18 @@ NDI, flux réseau), régie par régie.
 - **Temps réel** : tous les écrans voient l'état de chaque régie et les pages (WebSocket
   `/api/live`).
 
+- **Groupes** (en mode Modifier, communs à toutes les régies ; `groups.json`) : une cartouche peut
+  être d'un groupe. **Une à la fois** : une cartouche lancée arrête celles de son groupe, avec leur
+  fondu. **Ducking** : le groupe baisse (200 ms) pendant qu'une cartouche hors du groupe joue, puis
+  remonte (800 ms) ; en pause ou en train de s'arrêter, elle ne compte plus. Deux groupes qui ont
+  un ducking ne se baissent pas l'un l'autre.
+- **Pages par régie** : une page est à une régie (elle ne se montre et ne se lance que là), ou à
+  toutes. En préparation, on voit celles de chaque régie. La page d'une régie qui n'existe plus est
+  à toutes.
+- **Annuler / Rétablir** (Ctrl+Z, Ctrl+Maj+Z, en mode Modifier) : les pages et les cartouches
+  créées, réglées, déplacées ou retirées, 100 pas par personne et par poste, jusqu'au redémarrage
+  de Sound. Ce que quelqu'un d'autre a changé depuis n'est pas touché. Pas les groupes, ni les sons.
+
 ## Clavier
 
 Chaque cartouche a sa touche (`F1`…`F12`, `0`…`9`, `A`…`Z`), donnée à la création (la première
@@ -67,7 +79,8 @@ Pour Bitfocus Companion, un Stream Deck ou un automate, sans session : chaque ap
 *Réglages › Sound › API* (`Authorization: Bearer <clé>`, ou `?key=<clé>`). `{page}` : son
 identifiant (`journal-20h`, tiré de son nom à sa création), son numéro ou son nom ; `{case}` : son
 numéro (1 : en haut à gauche), sa touche (`F1`) ou l'identifiant de la cartouche. `?room=<régie>`
-choisit la régie, sinon la première. POST (ou GET) :
+choisit la régie, sinon celle de la page, sinon la première ; la page d'une autre régie est
+refusée. POST (ou GET) :
 
 - `/api/carts/{page}/{case}/play` (ou reprise), `stop`, `toggle` (un clic), `cue` (PRÊT), `pause`
   (ou reprise), `end?mode=loop|stop`, `fade?ms=2000` ;

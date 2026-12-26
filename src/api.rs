@@ -43,6 +43,9 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/api/ui/pages/{id}/carts/{slot}/end", put(cart_end))
         .route("/api/ui/pages/{id}/carts/{slot}/move", post(move_cart))
         .route("/api/ui/pages/{id}/swap", post(swap))
+        .route("/api/ui/groups", put(put_groups))
+        .route("/api/ui/undo", post(undo))
+        .route("/api/ui/redo", post(redo))
         .route(
             "/api/sounds",
             get(sounds).post(upload).layer(DefaultBodyLimit::disable()),
@@ -91,7 +94,7 @@ fn need_air(s: &App, me: &User, room: &str) -> ApiResult<Arc<bus::Bus>> {
 fn err(e: String) -> (StatusCode, String) {
     let code = if e.starts_with("no such") {
         StatusCode::NOT_FOUND
-    } else if e == "this page is locked" {
+    } else if ["this page is locked", "changed by someone else since"].contains(&e.as_str()) {
         StatusCode::CONFLICT
     } else {
         StatusCode::BAD_REQUEST
@@ -110,10 +113,15 @@ struct Msg {
     #[serde(skip_serializing_if = "Option::is_none")]
     sounds: Option<Vec<crate::library::Sound>>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    groups: Option<Vec<crate::mixer::Group>>,
+    /// Combien de pas celui qui regarde peut annuler, rétablir.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    steps: Option<(usize, usize)>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     rooms: Option<Vec<bus::Status>>,
 }
 
-fn msg(s: &App, lib: bool, live: bool) -> Msg {
+fn msg(s: &App, who: &str, lib: bool, live: bool) -> Msg {
     Msg {
         t: match (lib, live) {
             (true, false) => "lib",
@@ -122,6 +130,8 @@ fn msg(s: &App, lib: bool, live: bool) -> Msg {
         },
         pages: lib.then(|| s.pages.list()),
         sounds: lib.then(|| s.lib.list()),
+        groups: lib.then(|| s.pages.groups()),
+        steps: lib.then(|| s.pages.steps(who)),
         rooms: live.then(|| s.buses().iter().map(|b| b.status()).collect()),
     }
 }
@@ -132,11 +142,11 @@ fn text(m: &Msg) -> String {
 
 /// Le temps réel : les pages et la bibliothèque à chaque changement, les régies 25 fois par
 /// seconde tant qu'elles bougent (une fois par seconde sinon).
-async fn live(State(s): State<Arc<App>>, _me: User, up: WebSocketUpgrade) -> Response {
-    up.on_upgrade(move |sock| push(s, sock))
+async fn live(State(s): State<Arc<App>>, me: User, up: WebSocketUpgrade) -> Response {
+    up.on_upgrade(move |sock| push(s, me.key(), sock))
 }
 
-async fn push(s: Arc<App>, sock: WebSocket) {
+async fn push(s: Arc<App>, who: String, sock: WebSocket) {
     let (mut tx, mut rx) = sock.split();
     let mut tick = tokio::time::interval(Duration::from_millis(40));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -151,12 +161,12 @@ async fn push(s: Arc<App>, sock: WebSocket) {
                 let v = s.version();
                 if v != seen {
                     seen = v;
-                    let m = text(&msg(&s, true, false));
+                    let m = text(&msg(&s, &who, true, false));
                     if tx.send(Message::Text(m.into())).await.is_err() {
                         break;
                     }
                 }
-                let now = text(&msg(&s, false, true));
+                let now = text(&msg(&s, &who, false, true));
                 quiet += 1;
                 if now != last || quiet >= 25 {
                     quiet = 0;
@@ -175,6 +185,7 @@ async fn push(s: Arc<App>, sock: WebSocket) {
 struct PageBody {
     name: Option<String>,
     layout: Option<String>,
+    room: Option<String>,
 }
 
 fn page_name(n: &str) -> ApiResult<String> {
@@ -186,20 +197,32 @@ fn page_name(n: &str) -> ApiResult<String> {
     }
 }
 
+/// La régie d'une page : une de celles du Core, ou toutes (vide).
+fn page_room(s: &App, r: &str) -> ApiResult<()> {
+    if r.is_empty() || s.rooms().iter().any(|x| x == r) {
+        Ok(())
+    } else {
+        Err(bad(StatusCode::NOT_FOUND, "no such control room"))
+    }
+}
+
 async fn new_page(
     State(s): State<Arc<App>>,
     me: User,
     Json(b): Json<PageBody>,
 ) -> ApiResult<Json<Page>> {
     need(&s, &me, "sound.edit")?;
+    let room = b.room.unwrap_or_default();
+    page_room(&s, &room)?;
     let name = page_name(b.name.as_deref().unwrap_or(""))?;
     let out = s
         .pages
-        .update(|l| {
+        .update_by(&me.key(), |l| {
             let taken: Vec<&str> = l.iter().map(|p| p.id.as_str()).collect();
             let p = Page {
                 id: pages::page_id(&name, &taken),
                 name,
+                room,
                 ..Page::default()
             };
             l.push(p.clone());
@@ -221,15 +244,21 @@ async fn edit_page(
     if b.layout.as_deref().is_some_and(|l| !LAYOUTS.contains(&l)) {
         return Err(bad(StatusCode::BAD_REQUEST, "unknown layout"));
     }
+    if let Some(r) = &b.room {
+        page_room(&s, r)?;
+    }
     let p = s
         .pages
-        .edit(&id, |p| {
+        .edit_by(&me.key(), &id, |p| {
             p.editable()?;
             if let Some(n) = name {
                 p.name = n;
             }
             if let Some(l) = b.layout {
                 p.layout = l;
+            }
+            if let Some(r) = b.room {
+                p.room = r;
             }
             Ok(p.clone())
         })
@@ -245,7 +274,7 @@ async fn delete_page(
 ) -> ApiResult<StatusCode> {
     need(&s, &me, "sound.edit")?;
     s.pages
-        .update(|l| {
+        .update_by(&me.key(), |l| {
             let k = l.iter().position(|p| p.id == id).ok_or("no such page")?;
             l[k].editable()?;
             l.remove(k);
@@ -289,7 +318,7 @@ async fn put_cart(
     }
     let out = s
         .pages
-        .edit(&id, |p| {
+        .edit_by(&me.key(), &id, |p| {
             p.editable()?;
             p.put(c, pages::new_id)
         })
@@ -305,7 +334,7 @@ async fn delete_cart(
 ) -> ApiResult<StatusCode> {
     need(&s, &me, "sound.edit")?;
     s.pages
-        .edit(&id, |p| {
+        .edit_by(&me.key(), &id, |p| {
             p.editable()?;
             p.carts.retain(|c| c.slot != slot);
             Ok(())
@@ -329,7 +358,7 @@ async fn swap(
 ) -> ApiResult<StatusCode> {
     need(&s, &me, "sound.edit")?;
     s.pages
-        .edit(&id, |p| {
+        .edit_by(&me.key(), &id, |p| {
             p.editable()?;
             p.swap(b.a, b.b)
         })
@@ -355,10 +384,43 @@ async fn move_cart(
     need(&s, &me, "sound.edit")?;
     let slot = s
         .pages
-        .update(|l| pages::move_cart(l, (&id, slot), (&b.page, b.slot)))
+        .update_by(&me.key(), |l| {
+            pages::move_cart(l, (&id, slot), (&b.page, b.slot))
+        })
         .map_err(err)?;
     s.touch();
     Ok(Json(json!({ "slot": slot })))
+}
+
+/// Les groupes de cartouches : tous à la fois.
+async fn put_groups(
+    State(s): State<Arc<App>>,
+    me: User,
+    Json(l): Json<Vec<crate::mixer::Group>>,
+) -> ApiResult<Json<Value>> {
+    need(&s, &me, "sound.edit")?;
+    let l = s.pages.set_groups(l).map_err(err)?;
+    for b in s.buses() {
+        b.send(Cmd::Groups(l.clone()));
+    }
+    s.touch();
+    Ok(Json(json!(l)))
+}
+
+/// Annule ce que cette personne a changé en dernier ; rend la page à montrer.
+async fn undo(State(s): State<Arc<App>>, me: User) -> ApiResult<Json<Value>> {
+    step(&s, &me, true)
+}
+
+async fn redo(State(s): State<Arc<App>>, me: User) -> ApiResult<Json<Value>> {
+    step(&s, &me, false)
+}
+
+fn step(s: &App, me: &User, back: bool) -> ApiResult<Json<Value>> {
+    need(s, me, "sound.edit")?;
+    let out = s.pages.undo(&me.key(), back);
+    s.touch();
+    out.map(|page| Json(json!({ "page": page }))).map_err(err)
 }
 
 /// Exploiter ou préparer : poser le verrou antenne, choisir LOOP ou STOP.
@@ -606,6 +668,9 @@ async fn play(
     Json(b): Json<PlayBody>,
 ) -> ApiResult<StatusCode> {
     let bus = need_air(&s, &me, &room)?;
+    if s.pages.get(&b.page).is_some_and(|p| !s.page_in(&p, &room)) {
+        return Err(bad(StatusCode::FORBIDDEN, control::ELSEWHERE));
+    }
     let spec = s.spec(&b.page, b.slot, s.who(&me)).map_err(err)?;
     bus.send(Cmd::Toggle(Box::new(spec)));
     Ok(StatusCode::NO_CONTENT)

@@ -120,7 +120,10 @@ pub fn run_message(s: &App, addr: &str, args: &[Arg]) -> Result<(), String> {
         room = parts[1];
         parts.drain(..2);
     }
-    let bus = control::room_of(s, room)?;
+    let bus = match parts.as_slice() {
+        ["carts" | "pages", page, ..] => control::room_for(s, room, page)?,
+        _ => control::room_of(s, room)?,
+    };
     let who = Who {
         by: "osc".into(),
         ..Who::default()

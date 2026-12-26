@@ -9,6 +9,7 @@ mod bus;
 mod control;
 mod core;
 mod dests;
+mod history;
 mod journal;
 mod library;
 mod mixer;
@@ -310,6 +311,17 @@ impl App {
         self.version.load(Ordering::Relaxed)
     }
 
+    /// Une page se montre-t-elle et se lance-t-elle sur cette régie ? (La sienne, ou toutes ; une
+    /// régie qui n'existe plus : toutes.)
+    pub fn page_in(&self, p: &pages::Page, room: &str) -> bool {
+        self.page_room(p).is_none_or(|r| r == room)
+    }
+
+    /// La régie à qui est une page.
+    pub fn page_room(&self, p: &pages::Page) -> Option<String> {
+        self.rooms().into_iter().find(|r| *r == p.room)
+    }
+
     /// Une cartouche prête à partir, lancée par `who`.
     pub fn spec(&self, page: &str, slot: usize, who: mixer::Who) -> Result<mixer::Spec, String> {
         let p = self.pages.get(page).ok_or("no such page")?;
@@ -326,6 +338,7 @@ impl App {
             page: p.id.clone(),
             slot,
             cart: c.id.clone(),
+            group: c.group.clone(),
             sound: c.sound.clone(),
             name: if c.name.is_empty() { s.name } else { c.name },
             color: c.color.clone(),
@@ -670,6 +683,39 @@ mod tests {
     /// Une cartouche de la régie qui joue.
     fn on(cart: &str) -> impl Fn(&bus::Status) -> bool + '_ {
         move |s| s.decks.iter().any(|d| d.cart == cart)
+    }
+
+    #[tokio::test]
+    async fn a_page_of_one_room_and_undo() {
+        let (app, dir) = app("rooms");
+        let room = |n: &str| serde_json::from_value(json!({ "id": n, "name": n })).unwrap();
+        app.settings.write().unwrap().rooms = vec![room("A"), room("B")];
+        app.sync_buses();
+        let both = Some("A,B");
+        let put = |b: &str| req("PUT /api/ui/pages/page-1", "sound.edit", None, b);
+        assert_eq!(status(&app, put(r#"{"room":"C"}"#)).await, 404);
+        assert_eq!(status(&app, put(r#"{"room":"B"}"#)).await, 200);
+        // Elle ne se lance que sur la sienne ; sans régie dite, l'API choisit la bonne.
+        let body = r#"{"page":"page-1","slot":1}"#;
+        let a = req("POST /api/rooms/A/play", "sound.play", both, body);
+        assert_eq!(status(&app, a).await, 403);
+        let b = req("POST /api/rooms/B/play", "sound.play", both, body);
+        assert_eq!(status(&app, b).await, 204);
+        assert!(control::room_for(&app, "A", "page-1").is_err());
+        assert_eq!(control::room_for(&app, "", "page-1").unwrap().room, "B");
+        assert_eq!(app.pages.steps("u1/"), (1, 0));
+        // Annulé par celui qui l'a fait, pas par un autre poste.
+        let undo = |st| req("POST /api/ui/undo", "sound.edit", st, "");
+        assert_eq!(status(&app, undo(both)).await, 400);
+        assert_eq!(status(&app, undo(None)).await, 200);
+        assert_eq!(app.pages.get("page-1").unwrap().room, "");
+        assert_eq!(control::room_for(&app, "A", "page-1").unwrap().room, "A");
+        // La régie disparue : la page est à toutes.
+        assert_eq!(status(&app, put(r#"{"room":"B"}"#)).await, 200);
+        app.settings.write().unwrap().rooms = vec![room("A")];
+        app.sync_buses();
+        assert!(control::room_for(&app, "A", "page-1").is_ok());
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[tokio::test]

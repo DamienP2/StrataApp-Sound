@@ -18,7 +18,7 @@ import { Library } from './Library';
 import { ArrowUpRight, Layers, Redo2, Settings, Undo2 } from 'lucide-react';
 import { Side } from './Side';
 import { keyName } from './util';
-import type { Me } from './types';
+import type { Me, Page } from './types';
 
 const LAYOUTS = [
   ['6x4', '6 × 4'],
@@ -94,7 +94,7 @@ export function App() {
 
 function Main({ me }: { me: Me }) {
   useLang();
-  const { pages, sounds, groups, rooms, connected } = useLive();
+  const { pages: all, sounds, groups, steps, rooms, connected } = useLive();
   const kept0 = kept('tab');
   const [tab, setTabState] = useState<'carts' | 'lib' | 'log'>(kept0 === 'lib' || kept0 === 'log' ? kept0 : 'carts');
   const [pageId, setPageId] = useState<string | null>(kept('page'));
@@ -109,11 +109,15 @@ function Main({ me }: { me: Me }) {
     setPageId(id);
     keep('page', id);
   };
-  const page = pages.find((p) => p.id === pageId) ?? pages[0];
   // La régie : celle du poste ; hors poste (préparation), la première, montrée seulement.
   const roomInfo = me.rooms.find((r) => r.mine) ?? me.rooms[0];
   const prep = !me.rooms.some((r) => r.mine);
   const room = rooms.find((r) => r.room === roomInfo?.name);
+  // Les pages de la régie et celles de toutes ; en préparation, celles de chaque régie.
+  const names = me.rooms.map((r) => r.name);
+  const shown = (p: Page) => prep || !names.includes(p.room ?? '') || p.room === roomInfo?.name;
+  const pages = all.filter(shown);
+  const page = pages.find((p) => p.id === pageId) ?? pages.find((p) => p.room && p.room === roomInfo?.name) ?? pages[0];
   const air = !prep && !!roomInfo?.air && !!room;
   const byId = useMemo(() => new Map(sounds.map((s) => [s.id, s])), [sounds]);
   const canEdit = me.rights.edit;
@@ -146,14 +150,28 @@ function Main({ me }: { me: Me }) {
     else setOpen(slot);
   };
 
+  const step = async (what: 'undo' | 'redo') => {
+    const r = (await call('POST', `/api/ui/${what}`)) as { page: string } | undefined;
+    if (r?.page) pickPage(r.page);
+  };
+  const editing = !!page && canEdit && edit && !page.locked && tab === 'carts';
+
   // Le clavier : la touche d'une cartouche de la page la lance.
-  const live = useRef({ page, play });
-  live.current = { page, play };
+  const live = useRef({ page, play, step, editing, steps });
+  live.current = { page, play, step, editing, steps };
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
       const tg = e.target as HTMLElement | null;
       if (tg?.closest('input, textarea, select, [contenteditable="true"]') || document.querySelector('.st-modal, .st-ctx-menu')) return;
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && live.current.editing) {
+        const z = e.key.toLowerCase();
+        const back = z === 'z' && !e.shiftKey;
+        if (!back && z !== 'z' && z !== 'y') return;
+        e.preventDefault();
+        if (live.current.steps[back ? 0 : 1]) void live.current.step(back ? 'undo' : 'redo');
+        return;
+      }
+      if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
       const k = keyName(e);
       const { page: p, play: go } = live.current;
       const c = k && p?.carts.find((x) => x.key === k);
@@ -239,18 +257,18 @@ function Main({ me }: { me: Me }) {
         {tab === 'log' ? (
           <Journal me={me} />
         ) : tab === 'lib' ? (
-          <Library sounds={sounds} pages={pages} canEdit={canEdit} />
+          <Library sounds={sounds} pages={all} canEdit={canEdit} />
         ) : (
           <main className="center">
             <div className="bar">
-              <PagesNav pages={pages} rooms={me.rooms.map((r) => r.name)} sounds={byId} current={page?.id} decks={decks} canEdit={canEdit} onPick={pickPage} />
+              <PagesNav pages={pages} rooms={names} sounds={byId} current={page?.id} decks={decks} canEdit={canEdit} onPick={pickPage} />
               <span className="sp" />
               {page && canEdit && edit && !locked && (
                 <>
-                  <button type="button" className="btn ghost sq" title="Annuler" aria-label="Annuler">
+                  <button type="button" className="btn ghost sq" title="Annuler" aria-label="Annuler" disabled={!steps[0]} onClick={() => void step('undo')}>
                     <Undo2 size={15} />
                   </button>
-                  <button type="button" className="btn ghost sq" title="Rétablir" aria-label="Rétablir" disabled>
+                  <button type="button" className="btn ghost sq" title="Rétablir" aria-label="Rétablir" disabled={!steps[1]} onClick={() => void step('redo')}>
                     <Redo2 size={15} />
                   </button>
                   <button type="button" className="btn ghost" onClick={() => setGroupsOpen(true)}>
@@ -290,7 +308,7 @@ function Main({ me }: { me: Me }) {
               )}
             </div>
             <div className="work">
-              {edit && canEdit && !locked && <LibraryNav sounds={sounds} pages={pages} canEdit={canEdit} />}
+              {edit && canEdit && !locked && <LibraryNav sounds={sounds} pages={all} canEdit={canEdit} />}
               {page && <Grid page={page} groups={groups} sounds={byId} decks={decks} cued={room?.cued ?? []} edit={edit && canEdit && !locked} canEdit={canEdit} canUse={canUse} air={air} onPlay={play} onOpen={openCart} />}
             </div>
           </main>
@@ -299,7 +317,7 @@ function Main({ me }: { me: Me }) {
       </div>
       {drag && tab !== 'carts' && <div className="drop-veil">Déposer pour importer</div>}
       {groupsOpen && <GroupsDialog groups={groups} onClose={() => setGroupsOpen(false)} />}
-      {open !== null && page && <CartDialog key={`${page.id}/${open}`} page={page} pages={pages} slot={open} sounds={sounds} groups={groups} onClose={() => setOpen(null)} />}
+      {open !== null && page && <CartDialog key={`${page.id}/${open}`} page={page} pages={all.filter((p) => shown(p) || p.carts.some((c) => c.id === page.carts.find((x) => x.slot === open)?.then))} slot={open} sounds={sounds} groups={groups} onClose={() => setOpen(null)} />}
     </div>
   );
 }

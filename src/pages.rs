@@ -9,7 +9,10 @@ use std::{
     sync::Mutex,
 };
 
-use crate::mixer::{Click, End};
+use crate::{
+    history::History,
+    mixer::{Click, End, Group},
+};
 
 /// Les grilles.
 pub const LAYOUTS: [&str; 3] = ["6x4", "8x5", "4x3"];
@@ -49,6 +52,8 @@ pub struct Cart {
     /// La cartouche lancée à sa fin : vide (aucune), `next` (la suivante de la page) ou
     /// l'identifiant d'une cartouche.
     pub then: String,
+    /// Son groupe (vide : aucun).
+    pub group: String,
 }
 
 impl Default for Cart {
@@ -68,6 +73,7 @@ impl Default for Cart {
             end: End::Stop,
             click: Click::Stop,
             then: String::new(),
+            group: String::new(),
         }
     }
 }
@@ -92,6 +98,8 @@ pub struct Page {
     pub layout: String,
     /// Le verrou antenne : ses cartouches ne se modifient plus (elles se lancent toujours).
     pub locked: bool,
+    /// La régie à qui elle est ; vide : toutes.
+    pub room: String,
     pub carts: Vec<Cart>,
 }
 
@@ -102,6 +110,7 @@ impl Default for Page {
             name: String::new(),
             layout: LAYOUTS[0].into(),
             locked: false,
+            room: String::new(),
             carts: Vec::new(),
         }
     }
@@ -264,9 +273,23 @@ pub fn move_cart(
     Ok(slot)
 }
 
+/// Les groupes au plus.
+const GROUPS: usize = 20;
+
+fn write<T: Serialize + ?Sized>(file: &Path, l: &T) -> Result<(), String> {
+    let tmp = file.with_extension("json.tmp");
+    std::fs::write(&tmp, serde_json::to_vec_pretty(l).unwrap_or_default())
+        .and_then(|_| std::fs::rename(&tmp, file))
+        .map_err(|e| e.to_string())
+}
+
 pub struct Pages {
     file: PathBuf,
     list: Mutex<Vec<Page>>,
+    /// Les groupes de cartouches (`groups.json`).
+    groups_file: PathBuf,
+    groups: Mutex<Vec<Group>>,
+    history: Mutex<History>,
 }
 
 impl Pages {
@@ -291,6 +314,14 @@ impl Pages {
         let pages = Pages {
             file,
             list: Mutex::new(list.clone()),
+            groups: Mutex::new(
+                std::fs::read_to_string(dir.join("groups.json"))
+                    .ok()
+                    .and_then(|s| serde_json::from_str(&s).ok())
+                    .unwrap_or_default(),
+            ),
+            groups_file: dir.join("groups.json"),
+            history: Mutex::default(),
         };
         if list != before && !before.is_empty() {
             if let Err(e) = pages.save(&list) {
@@ -363,10 +394,36 @@ impl Pages {
     }
 
     fn save(&self, l: &[Page]) -> Result<(), String> {
-        let tmp = self.file.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_vec_pretty(l).unwrap_or_default())
-            .and_then(|_| std::fs::rename(&tmp, &self.file))
-            .map_err(|e| e.to_string())
+        write(&self.file, l)
+    }
+
+    pub fn groups(&self) -> Vec<Group> {
+        self.groups.lock().unwrap().clone()
+    }
+
+    /// Change les groupes ; un nouveau reçoit un identifiant.
+    pub fn set_groups(&self, mut l: Vec<Group>) -> Result<Vec<Group>, String> {
+        if l.len() > GROUPS {
+            return Err("too many groups".into());
+        }
+        for g in &mut l {
+            g.name = g.name.trim().chars().take(30).collect();
+            if g.name.is_empty() {
+                return Err("give a name".into());
+            }
+            if g.id.is_empty() {
+                g.id = new_id();
+            }
+            g.duck_db = if g.duck_db.is_finite() {
+                g.duck_db.clamp(-60.0, 0.0)
+            } else {
+                0.0
+            };
+        }
+        let mut now = self.groups.lock().unwrap();
+        write(&self.groups_file, &l)?;
+        now.clone_from(&l);
+        Ok(l)
     }
 
     /// Change toute la liste (gardée).
@@ -380,6 +437,42 @@ impl Pages {
         self.save(&next)?;
         *l = next;
         Ok(out)
+    }
+
+    /// Change la liste, par quelqu'un qui pourra l'annuler.
+    pub fn update_by<T>(
+        &self,
+        who: &str,
+        f: impl FnOnce(&mut Vec<Page>) -> Result<T, String>,
+    ) -> Result<T, String> {
+        self.update(|l| {
+            let was = l.clone();
+            let out = f(l)?;
+            self.history.lock().unwrap().note(who, &was, l);
+            Ok(out)
+        })
+    }
+
+    pub fn edit_by<T>(
+        &self,
+        who: &str,
+        id: &str,
+        f: impl FnOnce(&mut Page) -> Result<T, String>,
+    ) -> Result<T, String> {
+        self.update_by(who, |l| {
+            let p = l.iter_mut().find(|p| p.id == id).ok_or("no such page")?;
+            f(p)
+        })
+    }
+
+    /// Annule (ou rétablit) ce que `who` a changé en dernier ; rend la page à montrer.
+    pub fn undo(&self, who: &str, back: bool) -> Result<String, String> {
+        self.update(|l| self.history.lock().unwrap().go(who, back, l))
+    }
+
+    /// Combien de pas `who` peut annuler, et rétablir.
+    pub fn steps(&self, who: &str) -> (usize, usize) {
+        self.history.lock().unwrap().count(who)
     }
 
     /// Change une page.

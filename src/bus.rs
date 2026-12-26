@@ -12,7 +12,7 @@ use std::{
 
 use crate::{
     journal::Entry,
-    mixer::{self, Deck, Limiter, Meter, Mix, Mode, Spec, BLOCK, CH, RATE},
+    mixer::{self, Deck, Group, Limiter, Meter, Mix, Mode, Spec, BLOCK, CH, RATE},
     pace::{AudioPace, Turn},
     rt, App,
 };
@@ -60,6 +60,7 @@ pub enum Cmd {
     StopAll,
     FadeAll(Option<u64>),
     Conf(Conf),
+    Groups(Vec<Group>),
     Quit,
 }
 
@@ -135,7 +136,7 @@ impl Bus {
             room: room.to_string(),
             flow: flow.to_string(),
             conf,
-            mix: Mix::default(),
+            mix: Mix::with(app.pages.groups()),
             limiter: Limiter::default(),
             meter: Meter::default(),
             status: status.clone(),
@@ -369,6 +370,7 @@ impl Engine {
             }
             Cmd::FadeAll(ms) => self.mix.fade_all(ms),
             Cmd::Conf(c) => self.apply(c),
+            Cmd::Groups(l) => self.mix.groups = l,
             Cmd::Quit => {}
         }
     }

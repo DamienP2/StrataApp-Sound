@@ -8,11 +8,13 @@ interface Live {
   pages: Page[];
   sounds: Sound[];
   groups: Group[];
+  /** Ce qu'on peut annuler, rétablir. */
+  steps: [number, number];
   rooms: Room[];
   loaded: boolean;
 }
 
-export const useLive = create<Live>(() => ({ connected: false, pages: [], sounds: [], groups: [], rooms: [], loaded: false }));
+export const useLive = create<Live>(() => ({ connected: false, pages: [], sounds: [], groups: [], steps: [0, 0], rooms: [], loaded: false }));
 
 let started = false;
 
@@ -24,7 +26,7 @@ export function connect() {
     ws.onopen = () => useLive.setState({ connected: true });
     ws.onmessage = (e) => {
       const m = JSON.parse(e.data as string);
-      if (m.t === 'lib') useLive.setState({ pages: m.pages, sounds: m.sounds, groups: m.groups ?? [], loaded: true });
+      if (m.t === 'lib') useLive.setState({ pages: m.pages, sounds: m.sounds, groups: m.groups, steps: m.steps, loaded: true });
       else if (m.t === 'live') useLive.setState({ rooms: m.rooms });
     };
     ws.onclose = () => {
