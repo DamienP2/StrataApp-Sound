@@ -29,7 +29,8 @@ NDI, flux réseau), régie par régie.
   case libre à partir d'elle, numérotées d'avance) ou sur un onglet ; l'import avance dans la case.
   Une cartouche déjà là change de son et garde ses réglages.
 - **Bibliothèque** : tous les sons importés, leur durée, leur sonie intégrée (LUFS, BS.1770-4),
-  les pages où ils servent ; écouter, renommer, supprimer, Utilisés / Non utilisés. Importer (ou y
+  les pages où ils servent ; écouter, renommer, supprimer (jamais un son d'une page verrouillée ;
+  sinon la question dit quelles cartouches n'auront plus de son), Utilisés / Non utilisés. Importer (ou y
   glisser des fichiers) : tout ce que lit ffmpeg (WAV, MP3, AAC, FLAC, AIFF, Ogg…), transcodé en
   WAV stéréo 48 kHz.
 - **En lecture** : chaque cartouche qui joue (son compte à rebours, rouge dans les 10 dernières
@@ -84,8 +85,9 @@ mêmes commandes, `/carts/{page}/{case}/play`, `…/end "loop"`, `…/fade 2000`
 Un fil par régie : les cartouches qui jouent sont sommées en stéréo 48 kHz (float), par blocs de
 10 ms écrits 20 ms en avance dans le flux MXL de la régie (`sound/<régie>/audio`) ; le Core
 l'envoie vers les sorties de la régie (`sound/<régie>` donné à la destination : son image est noire,
-son son est celui de la régie). Fondus linéaires, faders et master lissés sur le bloc, rien
-au-delà de 0 dBFS.
+son son est celui de la régie). Fondus linéaires, faders et master lissés sur le bloc.
+Un limiteur garde la sortie sous −1 dBTP quand plusieurs cartouches s'ajoutent (il voit la crête
+2 ms avant, le gain remonte en 100 ms) ; en dessous, le son passe tel quel.
 
 ## Réglages (dans le Core)
 

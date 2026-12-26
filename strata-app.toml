@@ -1,6 +1,6 @@
 id = "sound"
 name = "Strata Sound"
-version = "0.3.0"
+version = "0.3.1"
 icon = "audio-lines"
 port = 8106
 access = "/strata/access"

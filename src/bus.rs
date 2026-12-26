@@ -12,7 +12,7 @@ use std::{
 
 use crate::{
     journal::Entry,
-    mixer::{self, Deck, Meter, Mix, Mode, Spec, BLOCK, CH, RATE},
+    mixer::{self, Deck, Limiter, Meter, Mix, Mode, Spec, BLOCK, CH, RATE},
     pace::{AudioPace, Turn},
     rt, App,
 };
@@ -136,6 +136,7 @@ impl Bus {
             flow: flow.to_string(),
             conf,
             mix: Mix::default(),
+            limiter: Limiter::default(),
             meter: Meter::default(),
             status: status.clone(),
             out: None,
@@ -179,6 +180,7 @@ struct Engine {
     flow: String,
     conf: Conf,
     mix: Mix,
+    limiter: Limiter,
     meter: Meter,
     status: Arc<Mutex<Status>>,
     out: Option<strata_mxl::AudioWriter>,
@@ -267,6 +269,7 @@ impl Engine {
                 Turn::Write { start, silence } => {
                     let app = self.app.clone();
                     self.mix.render(&mut buf, &mut |prev| app.spec_after(prev));
+                    self.limiter.process(&mut buf);
                     if let Some(w) = self.out.as_mut() {
                         // Un trou (le fil arrêté trop longtemps) est d'abord écrit en silence.
                         let filled = match silence {

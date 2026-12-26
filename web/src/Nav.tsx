@@ -111,7 +111,23 @@ export function listen(id: string | null, onEnd?: () => void) {
   void preview.play().catch(() => onEnd?.());
 }
 
-export function LibraryNav({ sounds, canEdit }: { sounds: Sound[]; canEdit: boolean }) {
+export async function renameSound(s: Sound) {
+  const name = await promptDialog({ title: 'Renommer', label: 'Nom', value: s.name, confirm: 'Renommer' });
+  if (name?.trim()) await call('PUT', `/api/sounds/${s.id}`, { name });
+}
+
+/** Un son qui sert sur une page verrouillée ne se supprime pas. */
+export const lockedSound = (s: Sound, pages: Page[]) => pages.some((p) => p.locked && p.carts.some((c) => c.sound === s.id));
+
+/** Supprime un son ; s'il sert, la question dit combien de cartouches n'auront plus de son, et où. */
+export async function deleteSound(s: Sound, pages: Page[]) {
+  const used = pages.filter((p) => p.carts.some((c) => c.sound === s.id));
+  const n = used.reduce((t, p) => t + p.carts.filter((c) => c.sound === s.id).length, 0);
+  const message = n ? `${n} cartouche${n > 1 ? 's' : ''} sans son : ${used.map((p) => p.name).join(', ')}` : undefined;
+  if (await confirmDialog({ title: `Supprimer « ${s.name} » ?`, message, confirm: 'Supprimer', danger: true })) await call('DELETE', `/api/sounds/${s.id}`);
+}
+
+export function LibraryNav({ sounds, pages, canEdit }: { sounds: Sound[]; pages: Page[]; canEdit: boolean }) {
   const [q, setQ] = useState('');
   const [over, setOver] = useState(false);
   const [heard, setHeard] = useState<string | null>(null);
@@ -129,17 +145,13 @@ export function LibraryNav({ sounds, canEdit }: { sounds: Sound[]; canEdit: bool
     openContextMenu(e, [
       {
         label: 'Renommer',
-        onClick: async () => {
-          const name = await promptDialog({ title: 'Renommer', label: 'Nom', value: s.name, confirm: 'Renommer' });
-          if (name?.trim()) void call('PUT', `/api/sounds/${s.id}`, { name });
-        },
+        onClick: () => void renameSound(s),
       },
       {
         label: 'Supprimer',
         danger: true,
-        onClick: async () => {
-          if (await confirmDialog({ title: `Supprimer « ${s.name} » ?`, confirm: 'Supprimer', danger: true })) void call('DELETE', `/api/sounds/${s.id}`);
-        },
+        disabled: lockedSound(s, pages),
+        onClick: () => void deleteSound(s, pages),
       },
     ]);
   };

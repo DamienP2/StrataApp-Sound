@@ -524,7 +524,7 @@ impl Mix {
         }
     }
 
-    /// Un bloc (`out` : stéréo entrelacé, remis à zéro). `next` donne la cartouche qui suit une
+    /// Un bloc (`out` : stéréo entrelacé, remis à zéro), pas encore limité (`Limiter`). `next` donne la cartouche qui suit une
     /// cartouche enchaînée finie : elle part à l'image près, dans le même bloc.
     pub fn render(&mut self, out: &mut [f32], next: &mut dyn FnMut(&Spec) -> Option<Spec>) {
         out.fill(0.0);
@@ -553,7 +553,7 @@ impl Mix {
             let g = m0 + (m1 - m0) * ((i + 1) as f32 / n as f32);
             for c in 0..CH {
                 let x = &mut out[i * CH + c];
-                *x = (*x * g).clamp(-1.0, 1.0);
+                *x *= g;
             }
         }
     }
@@ -738,13 +738,7 @@ impl Meter {
                 let h = &mut self.hist[c];
                 h.copy_within(1.., 0);
                 h[11] = x as f64;
-                for phase in &TP {
-                    let mut v = 0f64;
-                    for (t, coef) in phase.iter().enumerate() {
-                        v += coef * h[11 - t];
-                    }
-                    self.acc_tp = self.acc_tp.max(v.abs() as f32);
-                }
+                self.acc_tp = self.acc_tp.max(true_peak(h));
             }
             self.acc += sq;
             self.acc_n += 1;
@@ -786,6 +780,114 @@ impl Meter {
         let tp = self.slices.iter().map(|s| s.1).fold(self.acc_tp, f32::max);
         (tp > 1e-4).then(|| db(tp))
     }
+}
+
+/// Le plafond de la sortie : −1 dBTP (EBU R 128).
+const CEIL: f32 = 0.891_250_9;
+/// Le temps que met le gain à descendre (1,8 ms), et le retard du limiteur (2 ms) : il voit une
+/// crête venir et baisse avant elle, sans rien couper. Les 10 images de plus sont celles que
+/// couvre le filtre de la crête vraie.
+const ATTACK: usize = 86;
+const LOOK: usize = ATTACK + 10;
+/// La remontée du gain, par image (environ 100 ms).
+const RELEASE: f64 = 1.0 / 4800.0;
+
+/// Le limiteur de la sortie : plusieurs cartouches ensemble ne saturent pas. Sous le plafond, le
+/// son passe tel quel.
+pub struct Limiter {
+    hist: [[f64; 12]; CH],
+    /// Les images en attente.
+    late: VecDeque<[f32; CH]>,
+    /// Le gain voulu le plus bas des `LOOK + 1` dernières images : (image, gain) croissants.
+    low: VecDeque<(u64, f64)>,
+    at: u64,
+    env: f64,
+    /// Les derniers gains, et leur somme : leur moyenne est appliquée.
+    gains: VecDeque<f64>,
+    sum: f64,
+    /// Depuis combien d'images le gain est de 1.
+    flat: usize,
+}
+
+impl Default for Limiter {
+    fn default() -> Self {
+        Limiter {
+            hist: [[0.0; 12]; CH],
+            late: VecDeque::from(vec![[0.0; CH]; LOOK]),
+            low: VecDeque::new(),
+            at: 0,
+            env: 1.0,
+            gains: VecDeque::from(vec![1.0; ATTACK]),
+            sum: ATTACK as f64,
+            flat: ATTACK,
+        }
+    }
+}
+
+impl Limiter {
+    pub fn process(&mut self, pcm: &mut [f32]) {
+        for x in pcm.iter_mut().filter(|x| !x.is_finite()) {
+            *x = 0.0;
+        }
+        let old = self.hist.iter().flatten().fold(0f64, |m, x| m.max(x.abs()));
+        let top = pcm.iter().fold(old as f32, |m, x| m.max(x.abs()));
+        // Le filtre ne monte jamais une crête au-delà du double : rien à chercher sous la moitié.
+        let quiet = top < CEIL / 2.0;
+        for f in pcm.as_chunks_mut::<CH>().0 {
+            let mut peak = 0f32;
+            for (x, h) in f.iter().zip(self.hist.iter_mut()) {
+                h.copy_within(1.., 0);
+                h[11] = *x as f64;
+                if !quiet {
+                    peak = peak.max(x.abs()).max(true_peak(h));
+                }
+            }
+            let want = if peak > CEIL {
+                (CEIL / peak) as f64
+            } else {
+                1.0
+            };
+            while self.low.back().is_some_and(|l| l.1 >= want) {
+                self.low.pop_back();
+            }
+            self.low.push_back((self.at, want));
+            if self.low[0].0 + (LOOK as u64) < self.at {
+                self.low.pop_front();
+            }
+            self.at += 1;
+            let min = self.low[0].1;
+            self.env = if min <= self.env {
+                min
+            } else {
+                let e = self.env + (min - self.env) * RELEASE;
+                if min - e < 1e-4 {
+                    min
+                } else {
+                    e
+                }
+            };
+            self.gains.push_back(self.env);
+            self.sum += self.env - self.gains.pop_front().unwrap_or(1.0);
+            self.flat = if self.env == 1.0 { self.flat + 1 } else { 0 };
+            if self.flat >= ATTACK {
+                self.sum = ATTACK as f64;
+            }
+            let g = (self.sum / ATTACK as f64) as f32;
+            self.late.push_back(*f);
+            let old = self.late.pop_front().unwrap_or_default();
+            *f = old.map(|x| (x * g).clamp(-1.0, 1.0));
+        }
+    }
+}
+
+/// La crête entre les échantillons (×4) autour du milieu des 12 derniers.
+fn true_peak(h: &[f64; 12]) -> f32 {
+    TP.iter()
+        .map(|phase| {
+            let v: f64 = phase.iter().zip(h.iter().rev()).map(|(c, x)| c * x).sum();
+            v.abs() as f32
+        })
+        .fold(0.0, f32::max)
 }
 
 /// La sonie d'un son entier (LUFS intégrés, BS.1770-4 : blocs de 400 ms tous les 100 ms, portes
@@ -843,6 +945,52 @@ impl Loudness {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_limiter_never_clips() {
+        let tone = |i: usize, f: f64, a: f64| {
+            (a * (i as f64 * f * std::f64::consts::TAU / RATE as f64).sin()) as f32
+        };
+        let run = |f: &dyn Fn(usize) -> f32, n: usize| {
+            let mut l = Limiter::default();
+            let mut m = Meter::default();
+            let mut out = Vec::new();
+            for b in 0..n / BLOCK {
+                let mut pcm: Vec<f32> = (0..BLOCK).flat_map(|i| [f(b * BLOCK + i); CH]).collect();
+                l.process(&mut pcm);
+                m.process(&pcm);
+                out.extend(pcm);
+            }
+            (out, m.true_peak().unwrap())
+        };
+        // Sous le plafond : le même son, 2 ms plus tard.
+        let soft = |i: usize| tone(i, 440.0, 0.8);
+        let (out, _) = run(&soft, 48_000);
+        for i in LOOK..48_000 {
+            assert_eq!(out[i * CH], soft(i - LOOK));
+        }
+        // Trois fois trop fort, d'un coup, au plus défavorable (crête entre deux échantillons).
+        for f in [60.0, 1000.0, 11_000.0, 12_000.0] {
+            let loud = |i: usize| {
+                if i < 9_600 {
+                    tone(i, f, 0.1)
+                } else {
+                    tone(i, f, 3.0) + if f == 12_000.0 { 0.5 } else { 0.0 }
+                }
+            };
+            let (out, tp) = run(&loud, 96_000);
+            assert!(tp < -0.9, "{f} Hz: {tp} dBTP");
+            let top = out[48_000..].iter().fold(0f32, |m, x| m.max(x.abs()));
+            assert!(f > 2000.0 || top > 0.88, "{f} Hz: {top}");
+        }
+        // Après une crête, le gain revient à 1 : le son repasse tel quel.
+        let hit = |i: usize| if i == 5_000 { 2.0 } else { soft(i) };
+        let (out, _) = run(&hit, 192_000);
+        assert_eq!(out[191_000 * CH], soft(191_000 - LOOK));
+        // Une valeur folle d'un fichier ne passe pas.
+        let (out, _) = run(&|i| if i == 100 { f32::NAN } else { soft(i) }, 4_800);
+        assert!(out.iter().all(|x| x.is_finite()));
+    }
 
     #[test]
     fn the_loudness_of_a_whole_sound() {
@@ -935,14 +1083,14 @@ mod tests {
         let out = block(&mut m);
         assert_eq!(m.decks().len(), 1);
         assert!((out[(BLOCK - 1) * CH] - 0.5).abs() < 1e-6);
-        // Le master, puis rien au-delà de 0 dBFS.
+        // Le master (le limiteur vient après).
         m.master = gain(-6.0);
         block(&mut m);
         let out = block(&mut m);
         assert!((out[0] - 0.5 * gain(-6.0)).abs() < 1e-4);
         m.master = 4.0;
         block(&mut m);
-        assert_eq!(block(&mut m)[0], 1.0);
+        assert_eq!(block(&mut m)[0], 2.0);
     }
 
     #[test]

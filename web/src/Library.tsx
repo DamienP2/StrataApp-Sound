@@ -1,10 +1,8 @@
 // La bibliothèque : tous les sons, où ils servent, leur niveau ; on y dépose des fichiers.
 import { useRef, useState } from 'react';
 import { Pencil, Trash2, Upload } from 'lucide-react';
-import { confirmDialog, promptDialog } from '@strata/ui';
-import { call } from './api';
 import { Play } from './icons';
-import { listen } from './Nav';
+import { deleteSound, listen, lockedSound, renameSound } from './Nav';
 import { sendFiles, soundFiles, useUploads } from './uploads';
 import { mmss, num } from './util';
 import { Wave } from './Wave';
@@ -82,10 +80,10 @@ export function Library({ sounds, pages, canEdit }: { sounds: Sound[]; pages: Pa
                 <td className="act end">
                   {canEdit && (
                     <>
-                      <button type="button" title="Renommer" onClick={async () => { const name = await promptDialog({ title: 'Renommer', label: 'Nom', value: s.name, confirm: 'Renommer' }); if (name?.trim()) void call('PUT', `/api/sounds/${s.id}`, { name }); }}>
+                      <button type="button" title="Renommer" onClick={() => void renameSound(s)}>
                         <Pencil size={14} />
                       </button>
-                      <button type="button" title="Supprimer" onClick={async () => { if (await confirmDialog({ title: `Supprimer « ${s.name} » ?`, confirm: 'Supprimer', danger: true })) void call('DELETE', `/api/sounds/${s.id}`); }}>
+                      <button type="button" title={lockedSound(s, pages) ? 'Page verrouillée' : 'Supprimer'} disabled={lockedSound(s, pages)} onClick={() => void deleteSound(s, pages)}>
                         <Trash2 size={14} />
                       </button>
                     </>

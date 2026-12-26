@@ -1,6 +1,6 @@
 // La lecture et la sortie d'une régie : les cartouches qui jouent (compte à rebours, rouge à la
 // fin ; boucle, fondu, pause, fader, stop), la sortie (superposer ou une à la fois, les
-// vumètres, LUFS, dBTP, master ; sa destination se règle dans le Core), puis Fondu tout et Stop
+// vumètres, LUFS, dBTP (rouge : le limiteur travaille), master ; sa destination se règle dans le Core), puis Fondu tout et Stop
 // tout.
 import { VU_LED } from '@strata/ui';
 import { call } from './api';
@@ -107,7 +107,7 @@ export function Side({ room, air, sounds }: { room?: Room; air: boolean; sounds:
                   <span>LUFS</span>
                 </div>
                 <div>
-                  <b className={room?.tp != null && room.tp > -1 ? 'hot' : ''}>{room?.tp != null ? num(room.tp) : '−∞'}</b>
+                  <b className={room?.tp != null && room.tp > -1.05 ? 'hot' : ''}>{room?.tp != null ? num(room.tp) : '−∞'}</b>
                   <span>dBTP</span>
                 </div>
               </div>

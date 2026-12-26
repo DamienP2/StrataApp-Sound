@@ -782,6 +782,10 @@ mod tests {
         let page = "DELETE /api/ui/pages/page-1";
         assert_eq!(status(&app, req(page, "sound.edit", None, "")).await, 409);
         assert_eq!(app.pages.get("page-1").unwrap().carts.len(), 2);
+        // Un son qui y sert reste dans la bibliothèque.
+        let sound = "DELETE /api/sounds/s1";
+        assert_eq!(status(&app, req(sound, "sound.edit", None, "")).await, 409);
+        assert!(app.lib.get("s1").is_some());
         // Le lancement reste possible.
         let play = format!("POST /api/rooms/{ROOM}/play");
         let body = r#"{"page":"page-1","slot":1}"#;
@@ -790,6 +794,8 @@ mod tests {
         let r = req(lock, "sound.edit", None, r#"{"locked":false}"#);
         assert_eq!(status(&app, r).await, 204);
         assert_eq!(status(&app, req(del, "sound.edit", None, "")).await, 204);
+        // Déverrouillée, le son se supprime.
+        assert_eq!(status(&app, req(sound, "sound.edit", None, "")).await, 204);
         // Une page neuve : un identifiant lisible.
         let body = r#"{"name":"Journal 20h"}"#;
         let r = req("POST /api/ui/pages", "sound.edit", None, body);

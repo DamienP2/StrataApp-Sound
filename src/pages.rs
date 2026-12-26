@@ -330,6 +330,15 @@ impl Pages {
             .cloned()
     }
 
+    /// Un son sert-il sur une page sous le verrou antenne ?
+    pub fn locks(&self, sound: &str) -> bool {
+        self.list
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|p| p.locked && p.carts.iter().any(|c| c.sound == sound))
+    }
+
     /// Une cartouche par son identifiant, et sa page.
     pub fn find_cart(&self, id: &str) -> Option<(Page, Cart)> {
         let l = self.list.lock().unwrap();

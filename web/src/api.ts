@@ -53,6 +53,7 @@ const FR: Record<string, string> = {
   'the sound storage is full': 'Stockage plein',
   'only sound files': 'Seulement des fichiers son (pas de vidéo)',
   'this page is locked': 'Page verrouillée',
+  'this sound is used on a locked page': 'Son utilisé sur une page verrouillée',
   'this page is full': 'Page pleine',
 };
 

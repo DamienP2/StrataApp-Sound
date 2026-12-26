@@ -251,3 +251,4 @@ body { background: var(--bg); color: var(--text); font: 13px/1.4 var(--font); -w
   .who { margin-left: 24px; }
   .pad.play .ft .t { font-size: 14px; }
 }
+.lib td.act button:disabled { opacity: 0.35; pointer-events: auto; cursor: default; }

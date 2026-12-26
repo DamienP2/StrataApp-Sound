@@ -274,7 +274,7 @@ function Main({ me }: { me: Me }) {
               )}
             </div>
             <div className="work">
-              {edit && canEdit && !locked && <LibraryNav sounds={sounds} canEdit={canEdit} />}
+              {edit && canEdit && !locked && <LibraryNav sounds={sounds} pages={pages} canEdit={canEdit} />}
               {page && <Grid page={page} sounds={byId} decks={decks} cued={room?.cued ?? []} edit={edit && canEdit && !locked} canEdit={canEdit} canUse={canUse} air={air} onPlay={play} onOpen={openCart} />}
             </div>
           </main>

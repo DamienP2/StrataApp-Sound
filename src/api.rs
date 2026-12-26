@@ -530,6 +530,12 @@ async fn delete_sound(
     me: User,
 ) -> ApiResult<StatusCode> {
     need(&s, &me, "sound.edit")?;
+    if s.pages.locks(&id) {
+        return Err(bad(
+            StatusCode::CONFLICT,
+            "this sound is used on a locked page",
+        ));
+    }
     s.lib.delete(&id).map_err(err)?;
     tracing::info!("sound {id} deleted by {}", me.name);
     s.touch();
