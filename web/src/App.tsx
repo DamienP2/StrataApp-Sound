@@ -15,7 +15,7 @@ import { LibraryNav, PagesNav } from './Nav';
 import { setPhonesVolume, stopPhones, usePhones } from './phones';
 import { sendFiles, soundFiles } from './uploads';
 import { Library } from './Library';
-import { ArrowUpRight, Layers, RadioTower, Redo2, Settings, Undo2 } from 'lucide-react';
+import { ArrowUpRight, Hand, Layers, Redo2, Settings, Undo2 } from 'lucide-react';
 import { Side } from './Side';
 import { keyName } from './util';
 import type { Me, Page } from './types';
@@ -241,7 +241,7 @@ function Main({ me }: { me: Me }) {
           <b>{roomInfo?.name}</b>
           {hand && (
             <span className="tag hand" title="Main">
-              <RadioTower size={11} />
+              <Hand size={11} />
               {hand.name}
             </span>
           )}
