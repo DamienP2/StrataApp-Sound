@@ -19,6 +19,7 @@ use serde_json::{json, Value};
 use std::{sync::Arc, time::Duration};
 use tokio::io::AsyncWriteExt;
 
+use crate::hands::Hand;
 use crate::{
     blocking,
     bundle::{self, Export},
@@ -64,6 +65,7 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/api/rooms/{room}", put(set_room))
         .route("/api/rooms/{room}/play", post(play))
         .route("/api/rooms/{room}/all", post(all))
+        .route("/api/rooms/{room}/hand", post(take_hand))
         .route("/api/rooms/{room}/decks/{deck}", post(deck))
 }
 
@@ -79,8 +81,33 @@ pub fn need(s: &App, me: &User, right: &str) -> ApiResult<()> {
     }
 }
 
+/// Préparer : le droit, depuis un poste qui prépare cette régie (None : l'une au moins).
+pub fn need_edit(s: &App, me: &User, room: Option<&str>) -> ApiResult<()> {
+    need(s, me, "sound.edit")?;
+    if s.edits(me, room) {
+        Ok(())
+    } else {
+        Err(bad(
+            StatusCode::FORBIDDEN,
+            "this station does not prepare this control room",
+        ))
+    }
+}
+
+/// Préparer une page : celle d'une régie, ou de toutes.
+fn need_page(s: &App, me: &User, id: &str) -> ApiResult<()> {
+    let room = s.pages.get(id).and_then(|p| s.page_room(&p));
+    need_edit(s, me, room.as_deref())
+}
+
+/// La régie où l'on met une page (vide : toutes).
+fn need_room(s: &App, me: &User, room: &str) -> ApiResult<()> {
+    page_room(s, room)?;
+    need_edit(s, me, Some(room).filter(|r| !r.is_empty()))
+}
+
 /// L'antenne d'une régie : le droit, et seulement depuis un de ses postes.
-fn need_air(s: &App, me: &User, room: &str) -> ApiResult<Arc<bus::Bus>> {
+fn need_station(s: &App, me: &User, room: &str) -> ApiResult<Arc<bus::Bus>> {
     let b = s
         .bus(room)
         .ok_or_else(|| bad(StatusCode::NOT_FOUND, "no such control room"))?;
@@ -98,6 +125,31 @@ fn need_air(s: &App, me: &User, room: &str) -> ApiResult<Arc<bus::Bus>> {
             "this station has no access to this control room",
         ))
     }
+}
+
+/// Une commande d'antenne : la régie est à ce poste (libre, il la prend).
+fn need_air(s: &App, me: &User, room: &str) -> ApiResult<Arc<bus::Bus>> {
+    let b = need_station(s, me, room)?;
+    s.hands
+        .claim(room, Hand::of(me))
+        .map_err(|h| bad(StatusCode::CONFLICT, format!("in the hands of {}", h.name)))?;
+    Ok(b)
+}
+
+/// « Prendre la main » : rien ne change à l'antenne.
+async fn take_hand(
+    State(s): State<Arc<App>>,
+    UrlPath(room): UrlPath<String>,
+    me: User,
+) -> ApiResult<StatusCode> {
+    need_station(&s, &me, &room)?;
+    if let Some(who) = Hand::of(&me) {
+        let name = who.name.clone();
+        if let Some(old) = s.hands.take(&room, who) {
+            tracing::info!("{room}: {name} takes over from {}", old.name);
+        }
+    }
+    Ok(StatusCode::NO_CONTENT)
 }
 
 fn err(e: String) -> (StatusCode, String) {
@@ -128,6 +180,9 @@ struct Msg {
     steps: Option<(usize, usize)>,
     #[serde(skip_serializing_if = "Option::is_none")]
     rooms: Option<Vec<bus::Status>>,
+    /// Le poste qui commande chaque régie.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hands: Option<std::collections::BTreeMap<String, Hand>>,
 }
 
 fn msg(s: &App, who: &str, lib: bool, live: bool) -> Msg {
@@ -142,6 +197,7 @@ fn msg(s: &App, who: &str, lib: bool, live: bool) -> Msg {
         groups: lib.then(|| s.pages.groups()),
         steps: lib.then(|| s.pages.steps(who)),
         rooms: live.then(|| s.buses().iter().map(|b| b.status()).collect()),
+        hands: live.then(|| s.hands.list()),
     }
 }
 
@@ -220,9 +276,8 @@ async fn new_page(
     me: User,
     Json(b): Json<PageBody>,
 ) -> ApiResult<Json<Page>> {
-    need(&s, &me, "sound.edit")?;
     let room = b.room.unwrap_or_default();
-    page_room(&s, &room)?;
+    need_room(&s, &me, &room)?;
     let name = page_name(b.name.as_deref().unwrap_or(""))?;
     let out = s
         .pages
@@ -248,13 +303,13 @@ async fn edit_page(
     me: User,
     Json(b): Json<PageBody>,
 ) -> ApiResult<Json<Page>> {
-    need(&s, &me, "sound.edit")?;
+    need_page(&s, &me, &id)?;
     let name = b.name.as_deref().map(page_name).transpose()?;
     if b.layout.as_deref().is_some_and(|l| !LAYOUTS.contains(&l)) {
         return Err(bad(StatusCode::BAD_REQUEST, "unknown layout"));
     }
     if let Some(r) = &b.room {
-        page_room(&s, r)?;
+        need_room(&s, &me, r)?;
     }
     let p = s
         .pages
@@ -281,7 +336,7 @@ async fn delete_page(
     UrlPath(id): UrlPath<String>,
     me: User,
 ) -> ApiResult<StatusCode> {
-    need(&s, &me, "sound.edit")?;
+    need_page(&s, &me, &id)?;
     s.pages
         .update_by(&me.key(), |l| {
             let k = l.iter().position(|p| p.id == id).ok_or("no such page")?;
@@ -306,7 +361,7 @@ async fn copy_page(
     UrlPath(id): UrlPath<String>,
     me: User,
 ) -> ApiResult<Json<Page>> {
-    need(&s, &me, "sound.edit")?;
+    need_page(&s, &me, &id)?;
     let p = s
         .pages
         .update_by(&me.key(), |l| pages::copy_page(l, &id))
@@ -320,7 +375,7 @@ async fn copy_cart(
     UrlPath((id, slot)): UrlPath<(String, usize)>,
     me: User,
 ) -> ApiResult<Json<Cart>> {
-    need(&s, &me, "sound.edit")?;
+    need_page(&s, &me, &id)?;
     let c = s
         .pages
         .update_by(&me.key(), |l| pages::copy_cart(l, &id, slot))
@@ -335,7 +390,7 @@ async fn export_page(
     UrlPath(id): UrlPath<String>,
     me: User,
 ) -> ApiResult<Response> {
-    need(&s, &me, "sound.edit")?;
+    need_edit(&s, &me, None)?;
     let (x, name) = blocking(move || Export::new(&s, &id)).await?.map_err(err)?;
     let len = x.len();
     let (tx, rx) = tokio::sync::mpsc::channel(8);
@@ -388,8 +443,7 @@ async fn import_page(
     Query(q): Query<ImportQuery>,
     body: Body,
 ) -> ApiResult<Json<Page>> {
-    need(&s, &me, "sound.edit")?;
-    page_room(&s, &q.room)?;
+    need_room(&s, &me, &q.room)?;
     let tmp = s.lib.temp(&pages::new_id());
     receive(&tmp, body).await?;
     let (s2, t2, who) = (s.clone(), tmp.clone(), me.key());
@@ -412,7 +466,7 @@ async fn put_cart(
     me: User,
     Json(mut c): Json<Cart>,
 ) -> ApiResult<Json<Cart>> {
-    need(&s, &me, "sound.edit")?;
+    need_page(&s, &me, &id)?;
     c.slot = slot;
     let then = c.then.trim();
     if !then.is_empty() && then != "next" && s.pages.find_cart(then).is_none() {
@@ -446,7 +500,7 @@ async fn delete_cart(
     UrlPath((id, slot)): UrlPath<(String, usize)>,
     me: User,
 ) -> ApiResult<StatusCode> {
-    need(&s, &me, "sound.edit")?;
+    need_page(&s, &me, &id)?;
     s.pages
         .edit_by(&me.key(), &id, |p| {
             p.editable()?;
@@ -470,7 +524,7 @@ async fn swap(
     me: User,
     Json(b): Json<SwapBody>,
 ) -> ApiResult<StatusCode> {
-    need(&s, &me, "sound.edit")?;
+    need_page(&s, &me, &id)?;
     s.pages
         .edit_by(&me.key(), &id, |p| {
             p.editable()?;
@@ -495,7 +549,8 @@ async fn move_cart(
     me: User,
     Json(b): Json<MoveBody>,
 ) -> ApiResult<Json<Value>> {
-    need(&s, &me, "sound.edit")?;
+    need_page(&s, &me, &id)?;
+    need_page(&s, &me, &b.page)?;
     let slot = s
         .pages
         .update_by(&me.key(), |l| {
@@ -512,7 +567,7 @@ async fn put_groups(
     me: User,
     Json(l): Json<Vec<crate::mixer::Group>>,
 ) -> ApiResult<Json<Value>> {
-    need(&s, &me, "sound.edit")?;
+    need_edit(&s, &me, None)?;
     Ok(Json(json!(s.set_groups(l).map_err(err)?)))
 }
 
@@ -526,15 +581,21 @@ async fn redo(State(s): State<Arc<App>>, me: User) -> ApiResult<Json<Value>> {
 }
 
 fn step(s: &App, me: &User, back: bool) -> ApiResult<Json<Value>> {
-    need(s, me, "sound.edit")?;
+    need_edit(s, me, None)?;
     let out = s.pages.undo(&me.key(), back);
     s.touch();
     out.map(|page| Json(json!({ "page": page }))).map_err(err)
 }
 
-/// Exploiter ou préparer : poser le verrou antenne, choisir LOOP ou STOP.
-fn need_use(s: &App, me: &User) -> ApiResult<()> {
-    if s.can(me, "sound.play") || s.can(me, "sound.edit") {
+/// Exploiter ou préparer une page : poser le verrou antenne, choisir LOOP ou STOP.
+fn need_use(s: &App, me: &User, id: &str) -> ApiResult<()> {
+    let room = s.pages.get(id).and_then(|p| s.page_room(&p));
+    let plays = match &room {
+        Some(r) => s.on_air(me, r),
+        None => s.rooms().iter().any(|r| s.on_air(me, r)),
+    };
+    // Sans poste (un Core d'avant), le droit suffit, comme avant.
+    if plays || s.edits(me, room.as_deref()) || (me.station.is_none() && s.can(me, "sound.play")) {
         Ok(())
     } else {
         Err(bad(StatusCode::FORBIDDEN, "you are not allowed to do this"))
@@ -553,7 +614,7 @@ async fn lock_page(
     me: User,
     Json(b): Json<LockBody>,
 ) -> ApiResult<StatusCode> {
-    need_use(&s, &me)?;
+    need_use(&s, &me, &id)?;
     s.pages
         .edit(&id, |p| {
             p.locked = b.locked;
@@ -577,7 +638,7 @@ async fn cart_end(
     me: User,
     Json(b): Json<EndBody>,
 ) -> ApiResult<StatusCode> {
-    need_use(&s, &me)?;
+    need_use(&s, &me, &id)?;
     if b.end == End::Next {
         return Err(bad(StatusCode::BAD_REQUEST, "loop or stop"));
     }
@@ -661,7 +722,7 @@ async fn upload(
     Query(q): Query<UploadQuery>,
     body: Body,
 ) -> ApiResult<Json<Value>> {
-    need(&s, &me, "sound.edit")?;
+    need_edit(&s, &me, None)?;
     let id = pages::new_id();
     let tmp = s.lib.temp(&id);
     receive(&tmp, body).await?;
@@ -726,7 +787,7 @@ async fn rename_sound(
     me: User,
     Json(b): Json<RenameBody>,
 ) -> ApiResult<Json<Value>> {
-    need(&s, &me, "sound.edit")?;
+    need_edit(&s, &me, None)?;
     let snd = s.lib.rename(&id, &b.name).map_err(err)?;
     s.touch();
     Ok(Json(json!(snd)))
@@ -737,7 +798,7 @@ async fn delete_sound(
     UrlPath(id): UrlPath<String>,
     me: User,
 ) -> ApiResult<StatusCode> {
-    need(&s, &me, "sound.edit")?;
+    need_edit(&s, &me, None)?;
     if s.pages.locks(&id) {
         return Err(bad(
             StatusCode::CONFLICT,

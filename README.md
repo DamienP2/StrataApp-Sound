@@ -74,12 +74,23 @@ chiffres se lisent aussi sur la rangée du haut d'un clavier AZERTY et sur le pa
 
 ## Postes de travail
 
-La régie ouverte est celle du poste (déclaré dans *Exploitation › Postes* du Core), s'il y a accès,
-sinon la première où il a accès. Lancer, arrêter, fondre, mettre en pause, les faders, le master et
-la lecture d'une régie ne partent que d'un poste qui a accès à une sortie de cette régie
-(`X-Strata-Station-Outputs`), avec le droit *Lancer les cartouches* (le serveur refuse le reste). Sans accès, **Préparation** :
-on prépare (pages, cartouches, bibliothèque, avec le droit *Modifier les pages et la
-bibliothèque*), on écoute au casque, rien ne part à l'antenne. L'API et OSC n'y sont pas soumis.
+La régie ouverte est celle du poste, sinon la première où il a l'antenne, sinon la première qu'il
+prépare ; ouvrir la page d'une autre de ses régies y passe. Le Core donne, poste par poste
+(*Exploitation › Postes*), deux droits par régie :
+
+- **Antenne** (`X-Strata-Station-Outputs`, avec le droit *Lancer les cartouches*) : lancer, arrêter,
+  fondre, mettre en pause, les faders, le master, la lecture ;
+- **Préparation** (`X-Strata-Station-Prep-Outputs`, avec *Modifier les pages et la bibliothèque*) :
+  les pages de la régie et leurs cartouches. Les pages de toutes les régies, la bibliothèque et les
+  groupes : préparer une régie au moins.
+
+Une régie sans l'un ni l'autre ne se montre pas ; en préparation seule, on écoute au casque et rien
+ne part à l'antenne. Le serveur refuse le reste.
+
+**La main** : un seul poste commande une régie à la fois. Elle va au premier qui lance quelque
+chose ; son nom se montre en haut, sur tous les postes. Un autre poste clique *Prendre la main* :
+rien ne change à l'antenne. Elle s'oublie au redémarrage de Sound. L'API et OSC ne sont soumis ni aux
+postes ni à la main.
 
 ## API d'automatisation
 

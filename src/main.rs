@@ -11,6 +11,7 @@ mod control;
 mod core;
 mod dests;
 mod files;
+mod hands;
 mod history;
 mod journal;
 mod library;
@@ -149,6 +150,8 @@ pub struct App {
     confs: Mutex<BTreeMap<String, bus::Conf>>,
     pub dests: dests::Dests,
     pub journal: journal::Journal,
+    /// Le poste qui commande chaque régie.
+    pub hands: hands::Hands,
     /// Change à chaque changement des pages ou de la bibliothèque (les écrans les relisent).
     version: AtomicU64,
     mxl: Mutex<Option<Arc<Mxl>>>,
@@ -412,7 +415,12 @@ impl App {
                 .is_some_and(|st| Self::has_room(st, room))
     }
 
-    /// Ce poste a-t-il accès à cette régie (Core › Postes ; avec un Core d'avant, y est-il).
+    /// Peut-il préparer cette régie (None : l'une au moins) : le droit, depuis un poste qui la prépare.
+    pub fn edits(&self, u: &User, room: Option<&str>) -> bool {
+        self.can(u, "sound.edit") && u.station.as_ref().is_none_or(|st| st.prepares(room))
+    }
+
+    /// Ce poste a-t-il accès à l'antenne de cette régie (Core › Postes ; avec un Core d'avant, y est-il).
     fn has_room(st: &user::Station, room: &str) -> bool {
         match &st.outputs {
             Some(l) => user::Station::covers(l, room),
@@ -465,7 +473,8 @@ async fn me(State(s): State<Arc<App>>, headers: HeaderMap, me: User) -> Json<Val
         .into_iter()
         .map(|r| {
             let mine = me.station.as_ref().is_some_and(|st| App::has_room(st, &r));
-            json!({ "name": r, "air": s.on_air(&me, &r), "mine": mine })
+            json!({ "name": r, "air": s.on_air(&me, &r), "mine": mine, "edit": s.edits(&me, Some(&r)),
+                "prep": me.station.as_ref().is_none_or(|st| st.prepares(Some(&r))) })
         })
         .collect();
     let s2 = s.clone();
@@ -480,7 +489,8 @@ async fn me(State(s): State<Arc<App>>, headers: HeaderMap, me: User) -> Json<Val
     .flatten();
     Json(json!({
         "user": me,
-        "rights": { "play": s.can(&me, "sound.play"), "edit": s.can(&me, "sound.edit") },
+        "rights": { "play": s.can(&me, "sound.play"), "edit": s.edits(&me, None) },
+        "hand": hands::Hand::of(&me).map(|h| h.id),
         "rooms": rooms,
         "version": env!("CARGO_PKG_VERSION"),
         "server": std::env::var("STRATA_SERVER_NAME").unwrap_or_default(),
@@ -544,6 +554,7 @@ async fn main() {
         confs: Mutex::new(confs),
         dests: dests::Dests::default(),
         journal: journal::Journal::open(&data_dir),
+        hands: hands::Hands::default(),
         version: AtomicU64::new(1),
         mxl: Mutex::new(None),
         failed: Mutex::new(None),
@@ -628,6 +639,7 @@ mod tests {
             confs: Mutex::new(BTreeMap::new()),
             dests: dests::Dests::default(),
             journal: journal::Journal::open(&dir),
+            hands: hands::Hands::default(),
             version: AtomicU64::new(1),
             mxl: Mutex::new(None),
             failed: Mutex::new(None),

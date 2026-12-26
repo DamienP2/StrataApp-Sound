@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 use std::{path::Path, sync::Arc, time::Duration};
 
 use crate::{
-    api::{add_sound, bad, need, stem},
+    api::{add_sound, bad, need_edit, stem},
     blocking,
     core::{encode, segment},
     pages,
@@ -58,7 +58,7 @@ fn down(e: String) -> (StatusCode, String) {
 }
 
 async fn servers(State(s): State<Arc<App>>, me: User) -> ApiResult<Json<Value>> {
-    need(&s, &me, "sound.edit")?;
+    need_edit(&s, &me, None)?;
     // Sans le Core : aucun serveur, on importe du poste.
     let l: Vec<Value> = blocking(move || s.core.runtime())
         .await?
@@ -84,7 +84,7 @@ async fn entries(
     Query(q): Query<Place>,
     me: User,
 ) -> ApiResult<Json<Value>> {
-    need(&s, &me, "sound.edit")?;
+    need_edit(&s, &me, None)?;
     let dir = clean_dir(&q.dir)?;
     let path = format!(
         "/api/apps/{}/reads/{}?dir={}",
@@ -109,7 +109,7 @@ async fn import(
     me: User,
     Json(b): Json<Place>,
 ) -> ApiResult<Json<Value>> {
-    need(&s, &me, "sound.edit")?;
+    need_edit(&s, &me, None)?;
     let dir = clean_dir(&b.dir)?;
     if !is_sound(&b.name) || b.name.contains(['/', '\\']) {
         return Err(bad(StatusCode::UNSUPPORTED_MEDIA_TYPE, "only sound files"));

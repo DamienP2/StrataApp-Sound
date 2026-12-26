@@ -42,6 +42,9 @@ pub struct Station {
     pub inputs: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub outputs: Option<Vec<String>>,
+    /// Les canaux qu'il peut préparer (`-prep-outputs`) ; None : tous.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prep: Option<Vec<String>>,
     /// Tout (Sound lancé seul, en développement).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub any: bool,
@@ -67,6 +70,7 @@ impl Station {
             rooms: list("x-strata-station-rooms").unwrap_or_default(),
             inputs: list("x-strata-station-inputs"),
             outputs: list("x-strata-station-outputs"),
+            prep: list("x-strata-station-prep-outputs"),
             any: false,
         })
     }
@@ -74,6 +78,13 @@ impl Station {
     /// Le Core lui donne-t-il cette entrée, ou ce canal ?
     pub fn covers(list: &[String], id: &str) -> bool {
         list.iter().any(|x| x == "*" || x == id)
+    }
+
+    /// Peut-il préparer cette régie (None : l'une au moins) ?
+    pub fn prepares(&self, room: Option<&str>) -> bool {
+        self.prep
+            .as_ref()
+            .is_none_or(|l| room.map_or(!l.is_empty(), |r| Self::covers(l, r)))
     }
 
     /// Ce poste est-il dans l'une de ces régies ?
@@ -207,5 +218,16 @@ mod tests {
         let st = User::from_headers(&h).unwrap().station.unwrap();
         assert!(Station::covers(st.inputs.as_ref().unwrap(), "2"));
         assert!(!Station::covers(st.outputs.as_ref().unwrap(), "1"));
+        assert!(st.prepares(None) && st.prepares(Some("Régie A")));
+        h.insert(
+            "x-strata-station-prep-outputs",
+            "R%C3%A9gie%20A".parse().unwrap(),
+        );
+        let st = User::from_headers(&h).unwrap().station.unwrap();
+        assert!(st.prepares(None) && st.prepares(Some("Régie A")));
+        assert!(!st.prepares(Some("Régie B")));
+        h.insert("x-strata-station-prep-outputs", "".parse().unwrap());
+        let st = User::from_headers(&h).unwrap().station.unwrap();
+        assert!(!st.prepares(None));
     }
 }

@@ -110,10 +110,20 @@ export interface Station {
   any?: boolean;
 }
 
+/** Le poste qui commande une régie. */
+export interface Hand {
+  id: string;
+  name: string;
+}
+
 export interface Me {
   user: { id: string; name: string; display: string; admin: boolean; lang: string; theme: string; station?: Station };
   rights: { play: boolean; edit: boolean };
-  rooms: { name: string; air: boolean; mine: boolean }[];
+  /** Les régies : `mine`, ce poste y a l'antenne ; `prep`, il la prépare ; `air`, `edit` : avec le droit
+   * de la personne. */
+  rooms: { name: string; air: boolean; mine: boolean; prep: boolean; edit: boolean }[];
+  /** Ce poste, pour savoir s'il a la main. */
+  hand: string | null;
   server: string;
   timezone: string | null;
   now: number;

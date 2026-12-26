@@ -14,7 +14,7 @@ import { sendFiles, soundFiles, takeFiles, useUploads } from './uploads';
 import { mmss } from './util';
 import type { Deck, Page, Sound } from './types';
 
-export function PagesNav({ pages: all, rooms, sounds, current, decks, canEdit, onPick }: { pages: Page[]; rooms: string[]; sounds: Map<string, Sound>; current?: string; decks: Deck[]; canEdit: boolean; onPick: (id: string) => void }) {
+export function PagesNav({ pages: all, rooms, sounds, current, decks, canEdit, edits, giveTo, onPick }: { pages: Page[]; rooms: string[]; sounds: Map<string, Sound>; current?: string; decks: Deck[]; canEdit: boolean; edits: (p: Page) => boolean; giveTo: string[]; onPick: (id: string) => void }) {
   // Celles de chaque régie, puis celles de toutes.
   const rank = (p: Page) => (rooms.indexOf(p.room ?? '') + rooms.length + 1) % (rooms.length + 1);
   const pages = [...all].sort((a, b) => rank(a) - rank(b));
@@ -45,7 +45,7 @@ export function PagesNav({ pages: all, rooms, sounds, current, decks, canEdit, o
     }
   };
   const menu = (e: MouseEvent, p: Page) => {
-    if (!canEdit) return;
+    if (!edits(p)) return;
     openContextMenu(e, [
       {
         label: 'Régler',
@@ -90,12 +90,12 @@ export function PagesNav({ pages: all, rooms, sounds, current, decks, canEdit, o
           onClick={() => onPick(p.id)}
           onContextMenu={(e) => menu(e, p)}
           onDragOver={(e) => {
-            if (!canEdit || p.locked || !droppable(e)) return;
+            if (!edits(p) || p.locked || !droppable(e)) return;
             e.preventDefault();
             setOver(p.id);
           }}
           onDragLeave={(e) => !e.currentTarget.contains(e.relatedTarget as Node | null) && setOver((o) => (o === p.id ? null : o))}
-          onDrop={(e) => canEdit && !p.locked && void drop(e, p)}
+          onDrop={(e) => edits(p) && !p.locked && void drop(e, p)}
         >
           {decks.some((d) => d.page === p.id) && <span className="pl" />}
           {p.name}
@@ -109,7 +109,7 @@ export function PagesNav({ pages: all, rooms, sounds, current, decks, canEdit, o
           <Plus size={15} />
         </button>
       )}
-      {dialog && <PageDialog page={dialog === 'new' ? undefined : dialog} rooms={rooms} onDone={(p) => onPick(p.id)} onClose={() => setDialog(null)} />}
+      {dialog && <PageDialog page={dialog === 'new' ? undefined : dialog} rooms={giveTo} onDone={(p) => onPick(p.id)} onClose={() => setDialog(null)} />}
     </div>
   );
 }

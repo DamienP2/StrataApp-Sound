@@ -1,5 +1,5 @@
 // La coquille de Sound : le rail à gauche (Cartouches, Bibliothèque, Journal), la barre du haut (la
-// régie, l'écoute au casque, l'heure, la liaison, l'utilisateur), la page choisie, la lecture et la
+// régie, le poste qui la commande, l'écoute au casque, l'heure, la liaison, l'utilisateur), la page choisie, la lecture et la
 // sortie de la régie à droite. La régie est celle du poste de travail (déclaré dans le Core) ; hors
 // poste, on prépare : rien ne part à l'antenne. Chaque touche lance sa cartouche de la page montrée.
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -15,7 +15,7 @@ import { LibraryNav, PagesNav } from './Nav';
 import { setPhonesVolume, stopPhones, usePhones } from './phones';
 import { sendFiles, soundFiles } from './uploads';
 import { Library } from './Library';
-import { ArrowUpRight, Layers, Redo2, Settings, Undo2 } from 'lucide-react';
+import { ArrowUpRight, Layers, RadioTower, Redo2, Settings, Undo2 } from 'lucide-react';
 import { Side } from './Side';
 import { keyName } from './util';
 import type { Me, Page } from './types';
@@ -94,7 +94,7 @@ export function App() {
 
 function Main({ me }: { me: Me }) {
   useLang();
-  const { pages: all, sounds, groups, steps, rooms, connected } = useLive();
+  const { pages: all, sounds, groups, steps, rooms, hands, connected } = useLive();
   const kept0 = kept('tab');
   const [tab, setTabState] = useState<'carts' | 'lib' | 'log'>(kept0 === 'lib' || kept0 === 'log' ? kept0 : 'carts');
   const [pageId, setPageId] = useState<string | null>(kept('page'));
@@ -109,24 +109,35 @@ function Main({ me }: { me: Me }) {
     setPageId(id);
     keep('page', id);
   };
-  // La régie : celle du poste ; hors poste (préparation), la première, montrée seulement.
-  const roomInfo = me.rooms.find((r) => r.mine && r.name === me.user.station?.room) ?? me.rooms.find((r) => r.mine) ?? me.rooms[0];
-  const prep = !me.rooms.some((r) => r.mine);
-  const room = rooms.find((r) => r.room === roomInfo?.name);
-  // Les pages de la régie et celles de toutes ; en préparation, celles de chaque régie.
+  // La régie : celle du poste s'il y a l'antenne, sinon une où il l'a, sinon une qu'il prépare ; la
+  // page d'une autre de ses régies montre celle-ci.
+  const seenRooms = me.rooms.filter((r) => r.mine || r.prep);
+  const first = (l: Me['rooms']) => l.find((r) => r.name === me.user.station?.room) ?? l[0];
+  const home = first(me.rooms.filter((r) => r.mine)) ?? first(seenRooms);
   const names = me.rooms.map((r) => r.name);
-  const shown = (p: Page) => prep || !names.includes(p.room ?? '') || p.room === roomInfo?.name;
+  // Les pages de ses régies et celles de toutes.
+  const shown = (p: Page) => !names.includes(p.room ?? '') || seenRooms.some((r) => r.name === p.room);
   const pages = all.filter(shown);
-  const page = pages.find((p) => p.id === pageId) ?? pages.find((p) => p.room && p.room === roomInfo?.name) ?? pages[0];
-  const air = !prep && !!roomInfo?.air && !!room;
+  const page = pages.find((p) => p.id === pageId) ?? pages.find((p) => p.room && p.room === home?.name) ?? pages[0];
+  const roomInfo = seenRooms.find((r) => r.name === page?.room) ?? home;
+  const prep = !roomInfo?.mine;
+  const room = rooms.find((r) => r.room === roomInfo?.name);
+  // La main : à un autre poste, il faut la prendre.
+  const hand = roomInfo && hands[roomInfo.name];
+  const held = !!hand && hand.id !== me.hand;
+  const mayAir = !prep && !!roomInfo?.air && !!room;
+  const air = mayAir && !held;
   const byId = useMemo(() => new Map(sounds.map((s) => [s.id, s])), [sounds]);
   const canEdit = me.rights.edit;
-  const canUse = me.rights.edit || me.rights.play;
+  /** Préparer une page : celle d'une régie qu'il prépare, ou de toutes. */
+  const editsPage = (p: Page) => (me.rooms.find((r) => r.name === p.room) ?? me.rights).edit;
+  const canPage = !!page && editsPage(page);
+  const canUse = canPage || (page && names.includes(page.room ?? '') ? !!roomInfo?.air : me.rooms.some((r) => r.air));
   const decks = room?.decks ?? [];
 
   // La page choisie de dehors (API, OSC) pour cette régie.
   const seen = useRef<number | null>(null);
-  const sel = room?.page;
+  const sel = rooms.find((r) => r.room === home?.name)?.page;
   useEffect(() => {
     if (!sel) return;
     if (seen.current !== null && seen.current !== sel[1]) {
@@ -139,13 +150,13 @@ function Main({ me }: { me: Me }) {
   const play = (slot: number) => {
     if (!page || !room) return;
     if (!air) {
-      toast(prep ? 'Préparation : rien ne part à l’antenne' : 'Pas permis', 'error');
+      toast(prep ? 'Préparation : rien ne part à l’antenne' : held && mayAir ? `Main : ${hand.name}` : 'Pas permis', 'error');
       return;
     }
     void call('POST', `/api/rooms/${encodeURIComponent(room.room)}/play`, { page: page.id, slot });
   };
   const openCart = (slot: number) => {
-    if (!canEdit || !page) return;
+    if (!canPage) return;
     if (page.locked) toast('Page verrouillée', 'error');
     else setOpen(slot);
   };
@@ -154,7 +165,7 @@ function Main({ me }: { me: Me }) {
     const r = (await call('POST', `/api/ui/${what}`)) as { page: string } | undefined;
     if (r?.page) pickPage(r.page);
   };
-  const editing = !!page && canEdit && edit && !page.locked && tab === 'carts';
+  const editing = canPage && edit && !page.locked && tab === 'carts';
 
   // Le clavier : la touche d'une cartouche de la page la lance.
   const live = useRef({ page, play, step, editing, steps });
@@ -228,6 +239,17 @@ function Main({ me }: { me: Me }) {
         <div className="who">
           {prep ? <span className="tag">PRÉPARATION</span> : null}
           <b>{roomInfo?.name}</b>
+          {hand && (
+            <span className="tag hand" title="Main">
+              <RadioTower size={11} />
+              {hand.name}
+            </span>
+          )}
+          {held && mayAir && (
+            <button type="button" className="btn" onClick={() => void call('POST', `/api/rooms/${encodeURIComponent(roomInfo!.name)}/hand`)}>
+              Prendre la main
+            </button>
+          )}
         </div>
       </TopBar>
       <div className="shell">
@@ -261,9 +283,9 @@ function Main({ me }: { me: Me }) {
         ) : (
           <main className="center">
             <div className="bar">
-              <PagesNav pages={pages} rooms={names} sounds={byId} current={page?.id} decks={decks} canEdit={canEdit} onPick={pickPage} />
+              <PagesNav pages={pages} rooms={names} sounds={byId} current={page?.id} decks={decks} canEdit={canEdit} edits={editsPage} giveTo={me.rooms.filter((r) => r.edit).map((r) => r.name)} onPick={pickPage} />
               <span className="sp" />
-              {page && canEdit && edit && !locked && (
+              {page && canPage && edit && !locked && (
                 <>
                   <button type="button" className="btn ghost sq" title="Annuler" aria-label="Annuler" disabled={!steps[0]} onClick={() => void step('undo')}>
                     <Undo2 size={15} />
@@ -277,7 +299,7 @@ function Main({ me }: { me: Me }) {
                   </button>
                 </>
               )}
-              {page && canEdit && edit && !locked && (
+              {page && canPage && edit && !locked && (
                 <div className="segmented">
                   {LAYOUTS.map(([v, label]) => (
                     <button key={v} type="button" className={page.layout === v ? 'on' : ''} onClick={() => void call('PUT', `/api/ui/pages/${page.id}`, { layout: v })}>
@@ -300,7 +322,7 @@ function Main({ me }: { me: Me }) {
                   <Lock />
                 </button>
               )}
-              {page && canEdit && !locked && (
+              {page && canPage && !locked && (
                 <button type="button" className={`btn ghost${edit ? ' on' : ''}`} onClick={() => setEdit(!edit)}>
                   <Pencil />
                   Modifier
@@ -308,8 +330,8 @@ function Main({ me }: { me: Me }) {
               )}
             </div>
             <div className="work">
-              {edit && canEdit && !locked && <LibraryNav sounds={sounds} pages={all} canEdit={canEdit} />}
-              {page && <Grid page={page} groups={groups} sounds={byId} decks={decks} cued={room?.cued ?? []} edit={edit && canEdit && !locked} canEdit={canEdit} canUse={canUse} air={air} onPlay={play} onOpen={openCart} />}
+              {edit && canPage && !locked && <LibraryNav sounds={sounds} pages={all} canEdit={canEdit} />}
+              {page && <Grid page={page} groups={groups} sounds={byId} decks={decks} cued={room?.cued ?? []} edit={edit && canPage && !locked} canEdit={canPage} canUse={canUse} air={air} onPlay={play} onOpen={openCart} />}
             </div>
           </main>
         )}

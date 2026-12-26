@@ -48,6 +48,7 @@ const FR: Record<string, string> = {
   'you are not allowed to do this': 'Pas permis',
   'this computer is not a declared station': 'Cet ordinateur n’est pas un poste déclaré',
   'this station has no access to this control room': 'Ce poste n’a pas accès à cette régie',
+  'this station does not prepare this control room': 'Ce poste ne prépare pas cette régie',
   'this cart has no sound': 'Cartouche sans son',
   'no such sound': 'Son introuvable',
   'no such page': 'Page introuvable',
@@ -67,7 +68,8 @@ const FR: Record<string, string> = {
 /** Une erreur dite à la personne, en français. */
 export function report(e: unknown) {
   const m = (e as Error)?.message ?? String(e);
-  const fr = FR[m] ?? (m.startsWith('this is not a sound file') ? 'Ce n’est pas un fichier son' : m);
+  const held = /^in the hands of (.*)$/.exec(m)?.[1];
+  const fr = held !== undefined ? `Main : ${held}` : FR[m] ?? (m.startsWith('this is not a sound file') ? 'Ce n’est pas un fichier son' : m);
   toast(fr, 'error');
 }
 
