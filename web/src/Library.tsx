@@ -3,6 +3,7 @@ import { useRef, useState } from 'react';
 import { Pencil, Trash2, Upload } from 'lucide-react';
 import { Play } from './icons';
 import { deleteSound, listen, lockedSound, renameSound } from './Nav';
+import { ServersDialog } from './Servers';
 import { sendFiles, soundFiles, useUploads } from './uploads';
 import { mmss, num } from './util';
 import { Wave } from './Wave';
@@ -13,6 +14,7 @@ export function Library({ sounds, pages, canEdit }: { sounds: Sound[]; pages: Pa
   const [f, setF] = useState<'all' | 'used' | 'free'>('all');
   const [heard, setHeard] = useState<string | null>(null);
   const uploads = useUploads((s) => s.names);
+  const [add, setAdd] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const uses = new Map<string, string[]>();
   for (const p of pages) for (const c of p.carts) uses.set(c.sound, [...new Set([...(uses.get(c.sound) ?? []), p.name])]);
@@ -30,13 +32,14 @@ export function Library({ sounds, pages, canEdit }: { sounds: Sound[]; pages: Pa
         <input className="search" type="search" placeholder="Rechercher" value={q} onChange={(e) => setQ(e.target.value)} />
         <span className="sp" />
         {canEdit && (
-          <button type="button" className="btn" onClick={() => input.current?.click()}>
+          <button type="button" className="btn" onClick={() => setAdd(true)}>
             <Upload size={14} />
             Importer
           </button>
         )}
         <input ref={input} type="file" multiple hidden accept="audio/*,.wav,.mp3,.aac,.m4a,.flac,.ogg,.opus,.aif,.aiff,.mp2" onChange={(e) => { void sendFiles(soundFiles(e.target.files)); e.target.value = ''; }} />
       </div>
+      {add && <ServersDialog servers={[{ id: 'nas', name: 'NAS Production' }]} onFiles={(f) => void sendFiles(f)} onTake={() => {}} onClose={() => setAdd(false)} />}
       <div className="tbl">
         <table>
           <thead>

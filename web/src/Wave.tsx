@@ -5,6 +5,8 @@ import { memo, useId } from 'react';
 interface Props {
   peaks: number[];
   bars: number;
+  /** Le plus fort du son entier, quand on n'en montre qu'une partie. */
+  top?: number;
   from?: number;
   to?: number;
   progress?: number;
@@ -14,12 +16,12 @@ interface Props {
   head?: boolean;
 }
 
-function bars(peaks: number[], n: number, from: number, to: number, w: number, h: number) {
+function bars(peaks: number[], n: number, from: number, to: number, w: number, h: number, most?: number) {
   let d = '';
   const len = peaks.length;
   // Ramenée au plus fort du son : la forme se lit même pour un son faible.
-  let top = 1;
-  for (const v of peaks) top = Math.max(top, v);
+  let top = most ?? 1;
+  if (!most) for (const v of peaks) top = Math.max(top, v);
   for (let k = 0; k < n; k++) {
     let p = 0;
     if (len) {
@@ -36,9 +38,9 @@ function bars(peaks: number[], n: number, from: number, to: number, w: number, h
   return d;
 }
 
-export const Wave = memo(function Wave({ peaks, bars: n, from = 0, to = 1, progress = 0, color = '#fff', w = 300, h = 36, head = true }: Props) {
+export const Wave = memo(function Wave({ peaks, bars: n, top, from = 0, to = 1, progress = 0, color = '#fff', w = 300, h = 36, head = true }: Props) {
   const id = useId();
-  const d = bars(peaks, n, from, to, w, h);
+  const d = bars(peaks, n, from, to, w, h, top);
   const p = Math.min(1, Math.max(0, progress));
   return (
     <svg viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none">

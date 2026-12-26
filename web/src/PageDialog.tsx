@@ -1,5 +1,6 @@
 // Une page : son nom, sa régie (ou toutes).
 import { useState } from 'react';
+import { Upload } from 'lucide-react';
 import { Dropdown, Modal } from '@strata/ui';
 import { api, report } from './api';
 import type { Page } from './types';
@@ -25,6 +26,12 @@ export function PageDialog({ page, rooms, onDone, onClose }: { page?: Page; room
       onClose={onClose}
       footer={
         <div className="cd-foot">
+          {!page && (
+            <button type="button" className="btn ghost">
+              <Upload size={14} />
+              Importer
+            </button>
+          )}
           <span className="sp" />
           <button type="button" className="btn" onClick={onClose}>
             Annuler

@@ -186,6 +186,12 @@ body { background: var(--bg); color: var(--text); font: 13px/1.4 var(--font); -w
 .ed .head { position: absolute; top: 0; bottom: 0; width: 1.5px; background: #fff; pointer-events: none; }
 .times { display: flex; align-items: center; gap: 10px; font: 12px var(--mono); color: var(--text-3); }
 .times b { color: var(--text); font-weight: 600; }
+.cd .times label { flex-direction: row; align-items: center; gap: 8px; }
+.times .in { width: 84px; height: 28px; font-family: var(--mono); font-size: 12px; color: var(--text); }
+.over { position: relative; height: 22px; margin-top: -8px; border-radius: 5px; background: var(--bg); overflow: hidden; touch-action: none; }
+.over > svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.over .out { position: absolute; top: 0; bottom: 0; background: rgba(0, 0, 0, 0.55); pointer-events: none; }
+.over .win { position: absolute; top: 0; bottom: 0; min-width: 6px; box-sizing: border-box; border: 1.5px solid var(--text-2); border-radius: 4px; background: rgba(255, 255, 255, 0.08); cursor: grab; }
 .sw { display: flex; gap: 6px; flex-wrap: wrap; }
 .sw button { width: 24px; height: 24px; border-radius: 6px; border: 0; background: var(--c); cursor: pointer; padding: 0; opacity: 0.55; }
 .sw button.on { opacity: 1; box-shadow: 0 0 0 2px var(--bg), 0 0 0 3px var(--text-2); }
@@ -260,3 +266,25 @@ body { background: var(--bg); color: var(--text); font: 13px/1.4 var(--font); -w
 .pad.small .g { display: none; }
 .pgd { display: flex; flex-direction: column; gap: 14px; }
 .pgd label { display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: var(--text-3); }
+
+/* Importer d'un serveur de fichiers. */
+.st-modal.wide:has(.srv) { width: min(820px, 100%); }
+.srv { display: flex; flex-direction: column; gap: 12px; }
+.srv .tb { display: flex; align-items: center; gap: 10px; }
+.srv .tb > .st-dd-btn { width: 200px; flex: none; }
+.srv .tb .search { width: 200px; margin: 0; flex: none; }
+.srv nav { flex: 1; min-width: 0; display: flex; align-items: center; overflow: hidden; color: var(--text-3); }
+.srv nav span { display: inline-flex; align-items: center; min-width: 0; }
+.srv nav button { border: 0; background: none; color: var(--text-2); font: 13px var(--font); padding: 4px 6px; border-radius: 5px; cursor: pointer; white-space: nowrap; }
+.srv nav button:hover { background: var(--panel-3); }
+.srv nav button.on { color: var(--text); font-weight: 600; }
+.srv .ls { height: min(50vh, 420px); overflow: auto; border: 1px solid var(--line); border-radius: 8px; }
+.srv .ls.over { background: var(--panel-3); }
+.srv .ls > button { display: flex; align-items: center; gap: 10px; width: 100%; height: 38px; padding: 0 12px; border: 0; border-bottom: 1px solid var(--line); background: none; color: var(--text); font: 13px var(--font); text-align: left; cursor: pointer; }
+.srv .ls > button:hover { background: var(--panel-3); }
+.srv .ls > button.on { background: var(--accent-soft); }
+.srv .ls svg { color: var(--text-3); flex: none; }
+.srv .ls .on svg { color: var(--accent-2); }
+.srv .ls span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.srv .ls small { font: 12px var(--mono); color: var(--text-3); }
+.srv .ls p { margin: 0; padding: 40px 0; text-align: center; color: var(--text-3); }

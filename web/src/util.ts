@@ -27,6 +27,19 @@ export function mmssd(ms: number) {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}.${d % 10}`;
 }
 
+/** Un instant au centième : « 1:04.25 ». */
+export function cs(ms: number) {
+  const c = Math.max(0, Math.round(ms / 10));
+  const s = Math.floor(c / 100);
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}.${String(c % 100).padStart(2, '0')}`;
+}
+
+/** Un instant tapé (« 1:04.25 », « 64,25 »), en ms ; null : illisible. */
+export function parseTime(t: string): number | null {
+  const m = /^(?:(\d+):)?(\d+(?:[.,]\d*)?)$/.exec(t.trim());
+  return m ? Math.round((Number(m[1] ?? 0) * 60 + Number(m[2].replace(',', '.'))) * 1000) : null;
+}
+
 /** « −3 dB », « −∞ ». */
 export function dbText(db: number) {
   if (db <= -60) return '−∞';

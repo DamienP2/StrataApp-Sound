@@ -88,6 +88,7 @@ export function Grid({ page, groups, sounds, decks, cued, edit, canEdit, canUse,
     if (!editable) return;
     openContextMenu(e, [
       { label: 'Régler', onClick: () => onOpen(c.slot) },
+      { label: 'Dupliquer', onClick: () => {} },
       {
         label: 'Retirer',
         danger: true,

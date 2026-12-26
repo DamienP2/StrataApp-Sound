@@ -1,13 +1,12 @@
 // Le réglage d'une cartouche : son fichier, son début et sa fin sur la forme d'onde, ses fondus
 // d'entrée et de sortie (ms), son gain, ce que fait un clic pendant sa lecture, sa fin (STOP,
 // LOOP), la cartouche qu'elle lance à sa fin, sa touche, sa couleur.
-import { useEffect, useRef, useState, type PointerEvent as RPointerEvent } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Dropdown, Modal, confirmDialog } from '@strata/ui';
 import { api, call, report } from './api';
-import { Play, Stop } from './icons';
 import { autoGain, COLORS, keyName, mmssd } from './util';
 import { sendFiles, soundFiles } from './uploads';
-import { Wave } from './Wave';
+import { Trim } from './Trim';
 import type { Cart, Click, End, Group, Page, Sound } from './types';
 
 const CLICKS: [Click, string][] = [
@@ -48,7 +47,6 @@ export function CartDialog({ page, pages, slot, sounds, groups, onClose }: { pag
   const file = s?.durMs ?? 0;
   const start = Math.min(c.startMs, file);
   const end = Math.max(start, Math.min(c.endMs ?? file, file));
-  const ed = useRef<HTMLDivElement>(null);
   const [waitKey, setWaitKey] = useState(false);
   const [head, setHead] = useState<number | null>(null);
   const audio = useRef<HTMLAudioElement | null>(null);
@@ -91,26 +89,6 @@ export function CartDialog({ page, pages, slot, sounds, groups, onClose }: { pag
     void a.play().catch(stop);
   };
 
-  const drag = (which: 'start' | 'end') => (e: RPointerEvent) => {
-    if (!file) return;
-    e.preventDefault();
-    e.currentTarget.setPointerCapture(e.pointerId);
-    const move = (x: number) => {
-      const r = ed.current!.getBoundingClientRect();
-      const ms = Math.round((Math.min(1, Math.max(0, (x - r.left) / r.width)) * file) / 10) * 10;
-      if (which === 'start') set({ startMs: Math.min(ms, end - 10) });
-      else set({ endMs: ms >= file - 10 ? null : Math.max(ms, start + 10) });
-    };
-    const el = e.currentTarget as HTMLElement;
-    const mv = (ev: PointerEvent) => move(ev.clientX);
-    const up = () => {
-      el.removeEventListener('pointermove', mv);
-      el.removeEventListener('pointerup', up);
-    };
-    el.addEventListener('pointermove', mv);
-    el.addEventListener('pointerup', up);
-  };
-
   const save = async () => {
     if (!c.sound) return;
     try {
@@ -125,7 +103,6 @@ export function CartDialog({ page, pages, slot, sounds, groups, onClose }: { pag
     await call('DELETE', `/api/ui/pages/${page.id}/carts/${slot}`);
     onClose();
   };
-  const pct = (ms: number) => (file ? (ms / file) * 100 : 0);
   const msOf = (v: string) => Math.min(60_000, Math.max(0, Math.round(Number(v) || 0)));
   const fadeIn = Math.min(c.fadeInMs, end - start);
   const fadeOut = Math.min(c.fadeOutMs, end - start);
@@ -187,41 +164,17 @@ export function CartDialog({ page, pages, slot, sounds, groups, onClose }: { pag
             </span>
           </label>
         </div>
-        <div className="ed" ref={ed}>
-          {s && <Wave peaks={s.peaks} bars={160} w={600} h={96} head={false} />}
-          {s && (
-            <>
-              <svg viewBox="0 0 1000 100" preserveAspectRatio="none">
-                <polyline
-                  points={`${pct(start) * 10},100 ${pct(start + fadeIn) * 10},2 ${pct(end - fadeOut) * 10},2 ${pct(end) * 10},100`}
-                  fill="none"
-                  stroke="var(--text-2)"
-                  strokeWidth={1.5}
-                  vectorEffect="non-scaling-stroke"
-                />
-              </svg>
-              <div className="out" style={{ left: 0, width: `${pct(start)}%` }} />
-              <div className="out" style={{ left: `${pct(end)}%`, right: 0 }} />
-              {head !== null && <div className="head" style={{ left: `${pct(head)}%` }} />}
-              <div className="h" style={{ left: `${pct(start)}%` }} onPointerDown={drag('start')} />
-              <div className="h" style={{ left: `${pct(end)}%` }} onPointerDown={drag('end')} />
-            </>
-          )}
-        </div>
-        <div className="times">
-          <button type="button" className="ib2" disabled={!s} title="Écouter" onClick={listen}>
-            {head !== null ? <Stop /> : <Play />}
-          </button>
-          <span>
-            Début <b>{mmssd(start)}</b>
-          </span>
-          <span>
-            Fin <b>{mmssd(end)}</b>
-          </span>
-          <span>
-            Durée <b>{mmssd(end - start)}</b>
-          </span>
-        </div>
+        <Trim
+          s={s}
+          start={start}
+          end={end}
+          fadeIn={fadeIn}
+          fadeOut={fadeOut}
+          head={head}
+          onStart={(ms) => set({ startMs: Math.max(0, Math.min(ms, end - 10)) })}
+          onEnd={(ms) => set({ endMs: ms >= file - 10 ? null : Math.max(ms, start + 10) })}
+          onListen={listen}
+        />
         <div className="row">
           <label>
             Fondu entrée (ms)

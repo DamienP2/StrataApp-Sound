@@ -50,6 +50,8 @@ export function PagesNav({ pages: all, rooms, sounds, current, decks, canEdit, o
         label: 'Régler',
         onClick: () => setDialog(p),
       },
+      { label: 'Dupliquer', onClick: () => {} },
+      { label: 'Exporter', onClick: () => {} },
       {
         label: 'Supprimer',
         danger: true,
