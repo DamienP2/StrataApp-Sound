@@ -104,6 +104,8 @@ export interface Room {
 export interface Station {
   id: string;
   name: string;
+  /** Sa régie. */
+  room: string;
   rooms: string[];
   any?: boolean;
 }

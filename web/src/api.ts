@@ -46,8 +46,8 @@ export function send<T>(url: string, file: File, onPart?: (p: number) => void): 
 const FR: Record<string, string> = {
   'the server does not answer': 'Le serveur ne répond pas',
   'you are not allowed to do this': 'Pas permis',
-  'this computer is not a workstation of a control room': 'Ce poste n’est pas dans une régie',
-  'this workstation is not in this control room': 'Ce poste n’est pas dans cette régie',
+  'this computer is not a declared station': 'Cet ordinateur n’est pas un poste déclaré',
+  'this station has no access to this control room': 'Ce poste n’a pas accès à cette régie',
   'this cart has no sound': 'Cartouche sans son',
   'no such sound': 'Son introuvable',
   'no such page': 'Page introuvable',

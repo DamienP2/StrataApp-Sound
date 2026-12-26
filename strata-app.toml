@@ -5,9 +5,10 @@ icon = "audio-lines"
 port = 8106
 access = "/strata/access"
 settings = "/strata/settings"
+stations = ["outputs"]   # par poste (Core › Postes)
 
 [requires]
-core = ">=0.5.208, <1"
+core = ">=0.5.210, <1"
 
 [run]
 command = "bin/strata-sound"

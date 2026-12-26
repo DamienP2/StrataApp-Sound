@@ -21,19 +21,28 @@ pub struct User {
     /// dit pas (aucun droit propre alors).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rights: Option<Vec<String>>,
-    /// Le poste de travail d'où vient la requête (déclaré dans Core › Régies), s'il en est un.
+    /// Le poste de travail d'où vient la requête (Core › Postes), s'il en est un.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub station: Option<Station>,
 }
 
-/// Un poste de travail et ses régies (`X-Strata-Station*`).
+/// Un poste de travail et ses accès (`X-Strata-Station*`).
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Station {
     pub id: String,
     pub name: String,
+    /// Sa régie (vide : aucune).
+    pub room: String,
+    /// Les régies où il a accès (un Core d'avant 0.5.210, qui ne dit pas `inputs` et `outputs`).
     pub rooms: Vec<String>,
-    /// Toutes les régies (Sound lancé seul, en développement).
+    /// Les entrées qu'il peut prendre et les canaux qu'il peut commander (Core › Postes) ; `*` :
+    /// tout. None : un Core d'avant.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inputs: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outputs: Option<Vec<String>>,
+    /// Tout (Sound lancé seul, en développement).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub any: bool,
 }
@@ -42,17 +51,29 @@ impl Station {
     pub fn from_headers(h: &axum::http::HeaderMap) -> Option<Station> {
         let get = |k: &str| h.get(k).and_then(|v| v.to_str().ok()).map(str::to_string);
         let id = get("x-strata-station").filter(|v| !v.trim().is_empty())?;
+        let list = |k: &str| -> Option<Vec<String>> {
+            Some(
+                get(k)?
+                    .split(',')
+                    .map(|r| decode(r.trim()))
+                    .filter(|r| !r.is_empty())
+                    .collect(),
+            )
+        };
         Some(Station {
             id,
             name: decode(&get("x-strata-station-name").unwrap_or_default()),
-            rooms: get("x-strata-station-rooms")
-                .unwrap_or_default()
-                .split(',')
-                .map(|r| decode(r.trim()))
-                .filter(|r| !r.is_empty())
-                .collect(),
+            room: decode(&get("x-strata-station-room").unwrap_or_default()),
+            rooms: list("x-strata-station-rooms").unwrap_or_default(),
+            inputs: list("x-strata-station-inputs"),
+            outputs: list("x-strata-station-outputs"),
             any: false,
         })
+    }
+
+    /// Le Core lui donne-t-il cette entrée, ou ce canal ?
+    pub fn covers(list: &[String], id: &str) -> bool {
+        list.iter().any(|x| x == "*" || x == id)
     }
 
     /// Ce poste est-il dans l'une de ces régies ?
@@ -180,5 +201,11 @@ mod tests {
         assert_eq!(st.rooms, vec!["Régie A".to_string(), "Régie B".to_string()]);
         assert!(st.in_any(&["Régie B".to_string()]));
         assert!(!st.in_any(&["Régie C".to_string()]));
+        assert!(st.inputs.is_none() && st.outputs.is_none());
+        h.insert("x-strata-station-inputs", "*".parse().unwrap());
+        h.insert("x-strata-station-outputs", "".parse().unwrap());
+        let st = User::from_headers(&h).unwrap().station.unwrap();
+        assert!(Station::covers(st.inputs.as_ref().unwrap(), "2"));
+        assert!(!Station::covers(st.outputs.as_ref().unwrap(), "1"));
     }
 }

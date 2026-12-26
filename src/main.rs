@@ -409,7 +409,15 @@ impl App {
         self.can(u, "sound.play")
             && u.station
                 .as_ref()
-                .is_some_and(|st| st.in_any(&[room.to_string()]))
+                .is_some_and(|st| Self::has_room(st, room))
+    }
+
+    /// Ce poste a-t-il accès à cette régie (Core › Postes ; avec un Core d'avant, y est-il).
+    fn has_room(st: &user::Station, room: &str) -> bool {
+        match &st.outputs {
+            Some(l) => user::Station::covers(l, room),
+            None => st.in_any(&[room.to_string()]),
+        }
     }
 }
 
@@ -456,10 +464,7 @@ async fn me(State(s): State<Arc<App>>, headers: HeaderMap, me: User) -> Json<Val
         .rooms()
         .into_iter()
         .map(|r| {
-            let mine = me
-                .station
-                .as_ref()
-                .is_some_and(|st| st.in_any(std::slice::from_ref(&r)));
+            let mine = me.station.as_ref().is_some_and(|st| App::has_room(st, &r));
             json!({ "name": r, "air": s.on_air(&me, &r), "mine": mine })
         })
         .collect();
@@ -860,6 +865,17 @@ mod tests {
         let c = app.pages.get("page-1").unwrap().cart(1).unwrap().clone();
         assert_eq!(c.end, mixer::End::Loop);
         assert!(wait(&app, |s| s.decks.iter().all(|d| d.looping)));
+        // Un Core qui dit les canaux du poste : eux seuls comptent, plus la régie où il est.
+        let on = |outputs: &'static str| {
+            let mut r = play("sound.play", Some("R%C3%A9gie%20B"));
+            r.headers_mut()
+                .insert("x-strata-station-outputs", outputs.parse().unwrap());
+            r
+        };
+        assert_eq!(status(&app, on("R%C3%A9gie%20B")).await, 403);
+        assert_eq!(status(&app, on("")).await, 403);
+        assert_eq!(status(&app, on("R%C3%A9gie%20B,R%C3%A9gie")).await, 204);
+        assert_eq!(status(&app, on("*")).await, 204);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

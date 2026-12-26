@@ -74,10 +74,10 @@ chiffres se lisent aussi sur la rangée du haut d'un clavier AZERTY et sur le pa
 
 ## Postes de travail
 
-La régie est celle du poste de travail (déclaré dans *Production › Régies* du Core,
-`X-Strata-Station-Rooms`), dont le nom est montré en haut. Lancer, arrêter, fondre, mettre en
-pause, les faders, le master et la lecture d'une régie ne partent que d'un poste de cette régie,
-avec le droit *Lancer les cartouches* (le serveur refuse le reste). Hors poste, **Préparation** :
+La régie ouverte est celle du poste (déclaré dans *Exploitation › Postes* du Core), s'il y a accès,
+sinon la première où il a accès. Lancer, arrêter, fondre, mettre en pause, les faders, le master et
+la lecture d'une régie ne partent que d'un poste qui a accès à une sortie de cette régie
+(`X-Strata-Station-Outputs`), avec le droit *Lancer les cartouches* (le serveur refuse le reste). Sans accès, **Préparation** :
 on prépare (pages, cartouches, bibliothèque, avec le droit *Modifier les pages et la
 bibliothèque*), on écoute au casque, rien ne part à l'antenne. L'API et OSC n'y sont pas soumis.
 
@@ -112,7 +112,7 @@ Un limiteur garde la sortie sous −1 dBTP quand plusieurs cartouches s'ajoutent
 
 ## Réglages (dans le Core)
 
-- *Production › Régies* : les régies et leurs postes. Sans régie, une seule, « Régie ».
+- *Exploitation › Postes* : les régies, les postes et leurs accès. Sans régie, une seule, « Régie ».
 - *Réglages › Sound › Sorties* : les sorties du son de chaque régie (un canal par régie,
   `/strata/outputs`). Celle qu'une régie avait avant est reprise par le Core.
 - *Réglages › Sound › API* : la clé, les adresses à copier, OSC.

@@ -82,7 +82,7 @@ export function App() {
     connect();
     const load = () => api<Me>('GET', '/api/me').then(setMe).catch(report);
     void load();
-    const id = setInterval(load, 60_000);
+    const id = setInterval(load, 30_000);
     return () => clearInterval(id);
   }, []);
   useEffect(() => {
@@ -110,7 +110,7 @@ function Main({ me }: { me: Me }) {
     keep('page', id);
   };
   // La régie : celle du poste ; hors poste (préparation), la première, montrée seulement.
-  const roomInfo = me.rooms.find((r) => r.mine) ?? me.rooms[0];
+  const roomInfo = me.rooms.find((r) => r.mine && r.name === me.user.station?.room) ?? me.rooms.find((r) => r.mine) ?? me.rooms[0];
   const prep = !me.rooms.some((r) => r.mine);
   const room = rooms.find((r) => r.room === roomInfo?.name);
   // Les pages de la régie et celles de toutes ; en préparation, celles de chaque régie.

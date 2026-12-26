@@ -90,12 +90,12 @@ fn need_air(s: &App, me: &User, room: &str) -> ApiResult<Arc<bus::Bus>> {
     } else if me.station.is_none() {
         Err(bad(
             StatusCode::FORBIDDEN,
-            "this computer is not a workstation of a control room",
+            "this computer is not a declared station",
         ))
     } else {
         Err(bad(
             StatusCode::FORBIDDEN,
-            "this workstation is not in this control room",
+            "this station has no access to this control room",
         ))
     }
 }
