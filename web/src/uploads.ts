@@ -1,7 +1,7 @@
 // Les fichiers en cours d'envoi (montrés dans la bibliothèque, le temps du transcodage).
 import { toast } from '@strata/ui';
 import { create } from 'zustand';
-import { report, upload } from './api';
+import { api, report, upload } from './api';
 import type { Sound } from './types';
 
 export const useUploads = create<{ names: { key: number; name: string; page?: string; slot?: number; pct?: number }[] }>(() => ({ names: [] }));
@@ -26,14 +26,23 @@ export interface Place {
 
 /** Envoie des fichiers, un à la fois ; rend les sons importés. Ceux qui n'ont pas de case restent
  *  dans la bibliothèque. */
-export async function sendFiles(files: File[], place?: Place): Promise<Sound[]> {
+export const sendFiles = (files: File[], place?: Place) =>
+  bring(
+    files.map((f) => ({ name: f.name, get: (part) => upload<Sound>(f, part) })),
+    place,
+  );
+
+/** Prend des sons d'un serveur de fichiers. */
+export const takeFiles = (server: string, dir: string, names: string[]) => bring(names.map((name) => ({ name, get: () => api<Sound>('POST', `/api/ui/files/${encodeURIComponent(server)}/import`, { dir, name }) })));
+
+async function bring(files: { name: string; get: (part: (p: number) => void) => Promise<Sound> }[], place?: Place): Promise<Sound[]> {
   const out: Sound[] = [];
   const keys = files.map((f, i) => ({ key: ++n, name: f.name.replace(/\.[^.]+$/, ''), page: place?.page, slot: place?.slots[i], pct: 0 }));
   useUploads.setState((s) => ({ names: [...s.names, ...keys] }));
   const set = (key: number, pct: number) => useUploads.setState((s) => ({ names: s.names.map((x) => (x.key === key ? { ...x, pct } : x)) }));
   for (const [i, f] of files.entries()) {
     try {
-      const s = await upload<Sound>(f, (p) => set(keys[i].key, p));
+      const s = await f.get((p) => set(keys[i].key, p));
       out.push(s);
       const slot = place?.slots[i];
       if (slot !== undefined) await place?.put(slot, s);

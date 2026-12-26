@@ -1,8 +1,8 @@
 // Une page : son nom, sa régie (ou toutes).
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Upload } from 'lucide-react';
 import { Dropdown, Modal } from '@strata/ui';
-import { api, report } from './api';
+import { api, report, send } from './api';
 import type { Page } from './types';
 
 export function PageDialog({ page, rooms, onDone, onClose }: { page?: Page; rooms: string[]; onDone: (p: Page) => void; onClose: () => void }) {
@@ -20,6 +20,22 @@ export function PageDialog({ page, rooms, onDone, onClose }: { page?: Page; room
       setBusy(false);
     }
   };
+  // Une page exportée ; sans nom tapé ici, elle garde le sien.
+  const file = useRef<HTMLInputElement>(null);
+  const [part, setPart] = useState<number | null>(null);
+  const load = async (f?: File) => {
+    if (!f) return;
+    setBusy(true);
+    setPart(0);
+    try {
+      onDone(await send<Page>(`/api/ui/pages/import?${new URLSearchParams({ name, room })}`, f, setPart));
+      onClose();
+    } catch (e) {
+      report(e);
+      setBusy(false);
+      setPart(null);
+    }
+  };
   return (
     <Modal
       title={page ? page.name : 'Nouvelle page'}
@@ -27,10 +43,22 @@ export function PageDialog({ page, rooms, onDone, onClose }: { page?: Page; room
       footer={
         <div className="cd-foot">
           {!page && (
-            <button type="button" className="btn ghost">
+            <button type="button" className="btn ghost" disabled={busy} onClick={() => file.current?.click()}>
               <Upload size={14} />
-              Importer
+              {part === null ? 'Importer' : `${Math.round(part * 100)} %`}
             </button>
+          )}
+          {!page && (
+            <input
+              ref={file}
+              type="file"
+              hidden
+              accept=".strata-page"
+              onChange={(e) => {
+                void load(e.target.files?.[0]);
+                e.target.value = '';
+              }}
+            />
           )}
           <span className="sp" />
           <button type="button" className="btn" onClick={onClose}>

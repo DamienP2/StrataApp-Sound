@@ -1,7 +1,7 @@
 // Les pages en onglets (leur nombre de cartouches, un point rouge quand une des leurs joue, un
 // cadenas sous le verrou antenne ; on y glisse un son, des fichiers ou une cartouche : l'onglet
 // s'ouvre, ou prend la première case libre), et, pour modifier, les sons à glisser sur la grille.
-import { Fragment, useEffect, useRef, useState, type DragEvent, type MouseEvent } from 'react';
+import { Fragment, useEffect, useState, type DragEvent, type MouseEvent } from 'react';
 import { LoaderCircle, Plus } from 'lucide-react';
 import { confirmDialog, openContextMenu, promptDialog } from '@strata/ui';
 import { call, report } from './api';
@@ -9,7 +9,8 @@ import { Lock, Play } from './icons';
 import { stopPhones } from './phones';
 import { PageDialog } from './PageDialog';
 import { SLOT_TYPE, SOUND_TYPE, dropFiles, droppable, freeSlots, putSound } from './Grid';
-import { sendFiles, soundFiles, useUploads } from './uploads';
+import { useImporter } from './Servers';
+import { sendFiles, soundFiles, takeFiles, useUploads } from './uploads';
 import { mmss } from './util';
 import type { Deck, Page, Sound } from './types';
 
@@ -44,17 +45,33 @@ export function PagesNav({ pages: all, rooms, sounds, current, decks, canEdit, o
     }
   };
   const menu = (e: MouseEvent, p: Page) => {
-    if (!canEdit || p.locked) return;
+    if (!canEdit) return;
     openContextMenu(e, [
       {
         label: 'Régler',
+        disabled: p.locked,
         onClick: () => setDialog(p),
       },
-      { label: 'Dupliquer', onClick: () => {} },
-      { label: 'Exporter', onClick: () => {} },
+      {
+        label: 'Dupliquer',
+        onClick: async () => {
+          const c = (await call('POST', `/api/ui/pages/${p.id}/copy`)) as Page | undefined;
+          if (c) onPick(c.id);
+        },
+      },
+      {
+        label: 'Exporter',
+        onClick: () => {
+          const a = document.createElement('a');
+          a.href = `/api/ui/pages/${p.id}/export`;
+          a.download = '';
+          a.click();
+        },
+      },
       {
         label: 'Supprimer',
         danger: true,
+        disabled: p.locked,
         onClick: async () => {
           if (await confirmDialog({ title: `Supprimer « ${p.name} » ?`, confirm: 'Supprimer', danger: true })) void call('DELETE', `/api/ui/pages/${p.id}`);
         },
@@ -129,7 +146,7 @@ export function LibraryNav({ sounds, pages, canEdit }: { sounds: Sound[]; pages:
   const [q, setQ] = useState('');
   const [over, setOver] = useState(false);
   const [heard, setHeard] = useState<string | null>(null);
-  const input = useRef<HTMLInputElement>(null);
+  const importer = useImporter({ onFiles: (f) => void sendFiles(f), onTake: (...a) => void takeFiles(...a) });
   const uploads = useUploads((s) => s.names);
   const words = q.toLowerCase().split(/\s+/).filter(Boolean);
   const list = sounds.filter((s) => words.every((w) => s.name.toLowerCase().includes(w))).sort((a, b) => a.name.localeCompare(b.name, 'fr'));
@@ -195,20 +212,10 @@ export function LibraryNav({ sounds, pages, canEdit }: { sounds: Sound[]; pages:
       ))}
       {canEdit && (
         <>
-          <button type="button" className="ni add" onClick={() => input.current?.click()}>
+          <button type="button" className="ni add" onClick={importer.start}>
             + Importer
           </button>
-          <input
-            ref={input}
-            type="file"
-            multiple
-            hidden
-            accept="audio/*,.wav,.mp3,.aac,.m4a,.flac,.ogg,.opus,.aif,.aiff,.mp2"
-            onChange={(e) => {
-              void sendFiles(soundFiles(e.target.files));
-              e.target.value = '';
-            }}
-          />
+          {importer.ui}
         </>
       )}
     </nav>

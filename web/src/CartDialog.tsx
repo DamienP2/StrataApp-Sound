@@ -5,7 +5,8 @@ import { useEffect, useRef, useState } from 'react';
 import { Dropdown, Modal, confirmDialog } from '@strata/ui';
 import { api, call, report } from './api';
 import { autoGain, COLORS, keyName, mmssd } from './util';
-import { sendFiles, soundFiles } from './uploads';
+import { useImporter } from './Servers';
+import { sendFiles, soundFiles, takeFiles } from './uploads';
 import { Trim } from './Trim';
 import type { Cart, Click, End, Group, Page, Sound } from './types';
 
@@ -31,19 +32,18 @@ export function CartDialog({ page, pages, slot, sounds, groups, onClose }: { pag
   const [mine, setMine] = useState<Sound[]>([]);
   const all = [...sounds, ...mine.filter((m) => !sounds.some((x) => x.id === m.id))];
   const s = all.find((x) => x.id === c.sound);
-  const pick = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
-  const take = async (l: FileList | null | undefined) => {
-    const f = soundFiles(l).slice(0, 1);
-    if (!f.length) return;
+  const got = async (l: Promise<Sound[]>) => {
     setBusy(true);
-    const [got] = await sendFiles(f);
+    const [x] = await l;
     setBusy(false);
-    if (!got) return;
+    if (!x) return;
     stop();
-    setMine((m) => [...m, got]);
-    set({ sound: got.id, startMs: 0, endMs: null, name: c.name === s?.name ? '' : c.name });
+    setMine((m) => [...m, x]);
+    set({ sound: x.id, startMs: 0, endMs: null, name: c.name === s?.name ? '' : c.name });
   };
+  const take = (f: File[]) => void (f.length && got(sendFiles(f.slice(0, 1))));
+  const importer = useImporter({ one: true, onFiles: take, onTake: (...a) => void got(takeFiles(...a)) });
   const file = s?.durMs ?? 0;
   const start = Math.min(c.startMs, file);
   const end = Math.max(start, Math.min(c.endMs ?? file, file));
@@ -108,6 +108,7 @@ export function CartDialog({ page, pages, slot, sounds, groups, onClose }: { pag
   const fadeOut = Math.min(c.fadeOutMs, end - start);
 
   return (
+    <>
     <Modal
       title={was ? c.name || s?.name || 'Cartouche' : 'Nouvelle cartouche'}
       wide
@@ -137,7 +138,7 @@ export function CartDialog({ page, pages, slot, sounds, groups, onClose }: { pag
           if (!e.dataTransfer.types.includes('Files')) return;
           e.preventDefault();
           e.stopPropagation();
-          void take(e.dataTransfer.files);
+          take(soundFiles(e.dataTransfer.files));
         }}
       >
         <div className="row">
@@ -157,10 +158,9 @@ export function CartDialog({ page, pages, slot, sounds, groups, onClose }: { pag
                 set({ sound: v, startMs: 0, endMs: null, name: c.name === s?.name ? '' : c.name });
               }}
             />
-            <button type="button" className="btn" disabled={busy} onClick={() => pick.current?.click()}>
+            <button type="button" className="btn" disabled={busy} onClick={importer.start}>
               Importer
             </button>
-            <input ref={pick} type="file" hidden accept="audio/*,.wav,.mp3,.aac,.m4a,.flac,.ogg,.opus,.aif,.aiff,.mp2" onChange={(e) => { void take(e.target.files); e.target.value = ''; }} />
             </span>
           </label>
         </div>
@@ -248,5 +248,7 @@ export function CartDialog({ page, pages, slot, sounds, groups, onClose }: { pag
         </div>
       </div>
     </Modal>
+    {importer.ui}
+    </>
   );
 }

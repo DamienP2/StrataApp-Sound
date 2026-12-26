@@ -22,10 +22,12 @@ export async function api<T = unknown>(method: string, path: string, body?: unkn
 }
 
 /** Un fichier envoyé tel quel (transcodé par le serveur) ; `onPart` : la part envoyée, 0 à 1. */
-export function upload<T>(file: File, onPart?: (p: number) => void): Promise<T> {
+export const upload = <T>(file: File, onPart?: (p: number) => void) => send<T>(`/api/sounds?name=${encodeURIComponent(file.name)}`, file, onPart);
+
+export function send<T>(url: string, file: File, onPart?: (p: number) => void): Promise<T> {
   return new Promise((ok, no) => {
     const x = new XMLHttpRequest();
-    x.open('POST', `/api/sounds?name=${encodeURIComponent(file.name)}`);
+    x.open('POST', url);
     x.setRequestHeader('Content-Type', 'application/octet-stream');
     x.upload.onprogress = (e) => e.lengthComputable && onPart?.(e.loaded / e.total);
     x.onerror = () => no(new ApiError(0, 'the server does not answer'));
@@ -57,6 +59,8 @@ const FR: Record<string, string> = {
   'this page is full': 'Page pleine',
   'this page belongs to another control room': 'Page d’une autre régie',
   'changed by someone else since': 'Modifié depuis par quelqu’un d’autre',
+  'this is not a Sound page': 'Ce n’est pas une page de Sound',
+  'the file server does not answer': 'Le serveur de fichiers ne répond pas',
   'too many groups': 'Trop de groupes',
 };
 

@@ -124,6 +124,53 @@ impl Pcm for FilePcm {
     }
 }
 
+/// La taille d'un son gardé, de `frames` images.
+pub fn size(frames: u64) -> u64 {
+    HEADER + frames * CH as u64 * 4
+}
+
+/// Ce qu'on lit d'un fichier déjà au format de la bibliothèque.
+pub struct Scan {
+    pub frames: u64,
+    coarse: Vec<f32>,
+    lufs: f32,
+}
+
+/// Lit un tel fichier en entier ; None : ce n'en est pas un.
+pub fn scan(path: &Path) -> Option<Scan> {
+    let p = FilePcm::open(path).ok()?;
+    let frames = p.frames();
+    let mut head = vec![0u8; HEADER as usize];
+    p.file.read_exact_at(&mut head, 0).ok()?;
+    if frames == 0 || head != wav_header(frames) || p.file.metadata().ok()?.len() != size(frames) {
+        return None;
+    }
+    let mut loud = Loudness::default();
+    let mut coarse = Vec::new();
+    let mut buf = vec![0f32; RATE as usize / 10 * CH];
+    let mut at = 0;
+    while at < frames {
+        let n = p.read(at, &mut buf);
+        let got = &buf[..n * CH];
+        if n == 0 || got.iter().any(|v| !v.is_finite()) {
+            return None;
+        }
+        loud.push(got);
+        coarse.push(got.iter().fold(0f32, |m, x| m.max(x.abs())));
+        at += n as u64;
+    }
+    Some(Scan {
+        frames,
+        coarse,
+        lufs: loud.lufs(),
+    })
+}
+
+/// Les crêtes rendues pour une partie d'un son (la loupe).
+const DETAIL: u64 = 480;
+/// Au-delà, une crête vient de morceaux pris dans sa part, pas de tout.
+const WHOLE: u64 = 8192;
+
 pub struct Library {
     pub dir: PathBuf,
     meta: PathBuf,
@@ -174,6 +221,13 @@ impl Library {
         if let Err(e) = std::fs::create_dir_all(&dir) {
             tracing::error!("ERROR cannot create {}: {e}", dir.display());
         }
+        // Des imports coupés par un arrêt.
+        for f in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let n = f.file_name().to_string_lossy().into_owned();
+            if n.starts_with("import-") && n.ends_with(".tmp") {
+                let _ = std::fs::remove_file(f.path());
+            }
+        }
         let meta = data.join("sounds.json");
         let list: Vec<Sound> = std::fs::read_to_string(&meta)
             .ok()
@@ -208,6 +262,61 @@ impl Library {
 
     pub fn path(&self, s: &Sound) -> PathBuf {
         self.dir.join(&s.file)
+    }
+
+    /// Un fichier provisoire, à côté des sons.
+    pub fn temp(&self, id: &str) -> PathBuf {
+        self.dir.join(format!("import-{id}.tmp"))
+    }
+
+    /// Prend dans la bibliothèque un fichier déjà à son format.
+    pub fn adopt(&self, src: &Path, id: &str, name: &str, scan: Scan) -> Result<Sound, String> {
+        let file = format!("{id}.wav");
+        std::fs::rename(src, self.dir.join(&file)).map_err(|e| e.to_string())?;
+        let s = Sound {
+            id: id.into(),
+            name: name.trim().chars().take(80).collect(),
+            file,
+            dur_ms: scan.frames * 1000 / RATE,
+            frames: scan.frames,
+            size: size(scan.frames),
+            created: now_ms(),
+            peaks: reduce(&scan.coarse),
+            lufs: Some(scan.lufs),
+        };
+        let mut l = self.list.lock().unwrap();
+        l.push(s.clone());
+        self.save(&l)?;
+        Ok(s)
+    }
+
+    /// Les crêtes (0 à 255) d'une partie d'un son, de `from` à `to` (ms).
+    pub fn detail(&self, id: &str, from: u64, to: u64) -> Result<Vec<u8>, String> {
+        let p = self.pcm(id)?;
+        let frame = |ms: u64| ms.saturating_mul(RATE / 1000).min(p.frames());
+        let (a, b) = (frame(from), frame(to));
+        if b <= a {
+            return Err("nothing to show".into());
+        }
+        let n = DETAIL.min(b - a);
+        let mut buf = vec![0f32; WHOLE as usize * CH];
+        Ok((0..n)
+            .map(|i| {
+                let (x, y) = (a + (b - a) * i / n, a + (b - a) * (i + 1) / n);
+                let (parts, len) = if y - x <= WHOLE {
+                    (1, y - x)
+                } else {
+                    (8, WHOLE / 8)
+                };
+                let mut m = 0f32;
+                for k in 0..parts {
+                    let at = x + (y - x) * k / parts;
+                    let got = p.read(at, &mut buf[..len as usize * CH]);
+                    m = buf[..got * CH].iter().fold(m, |m, v| m.max(v.abs()));
+                }
+                (m.clamp(0.0, 1.0) * 255.0).round() as u8
+            })
+            .collect())
     }
 
     /// Le son d'un fichier, prêt à jouer.
@@ -385,7 +494,7 @@ impl Library {
             file,
             dur_ms: frames * 1000 / RATE,
             frames,
-            size: HEADER + frames * CH as u64 * 4,
+            size: size(frames),
             created: now_ms(),
             peaks: reduce(&coarse),
             lufs: Some(loud),

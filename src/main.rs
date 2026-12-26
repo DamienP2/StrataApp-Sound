@@ -5,10 +5,12 @@
 //! relaie et dit qui est connecté. Les automates (Companion, Stream Deck…) passent par l'API
 //! d'automatisation (`control`, une clé) ou par OSC.
 mod api;
+mod bundle;
 mod bus;
 mod control;
 mod core;
 mod dests;
+mod files;
 mod history;
 mod journal;
 mod library;
@@ -311,6 +313,16 @@ impl App {
         self.version.load(Ordering::Relaxed)
     }
 
+    /// Change les groupes ; le mixage de chaque régie suit.
+    pub fn set_groups(&self, l: Vec<mixer::Group>) -> Result<Vec<mixer::Group>, String> {
+        let l = self.pages.set_groups(l)?;
+        for b in self.buses() {
+            b.send(bus::Cmd::Groups(l.clone()));
+        }
+        self.touch();
+        Ok(l)
+    }
+
     /// Une page se montre-t-elle et se lance-t-elle sur cette régie ? (La sienne, ou toutes ; une
     /// régie qui n'existe plus : toutes.)
     pub fn page_in(&self, p: &pages::Page, room: &str) -> bool {
@@ -562,6 +574,7 @@ async fn main() {
         .route("/api/me", get(me))
         .merge(strata::routes())
         .merge(api::routes())
+        .merge(files::routes())
         .merge(control::routes())
         .fallback(web)
         .with_state(app.clone());
@@ -683,6 +696,106 @@ mod tests {
     /// Une cartouche de la régie qui joue.
     fn on(cart: &str) -> impl Fn(&bus::Status) -> bool + '_ {
         move |s| s.decks.iter().any(|d| d.cart == cart)
+    }
+
+    #[tokio::test]
+    async fn a_page_leaves_and_comes_back() {
+        let (app, dir) = app("bundle");
+        let tone: Vec<f32> = (0..96_000).map(|i| (i as f32 / 9.0).sin() * 0.5).collect();
+        app.lib.add_pcm("s3", "Tone", &tone).unwrap();
+        let g = app.set_groups(vec![mixer::Group {
+            name: "Beds".into(),
+            single: true,
+            duck_db: -12.0,
+            ..mixer::Group::default()
+        }]);
+        let g = g.unwrap()[0].id.clone();
+        app.pages
+            .edit("page-1", |p| {
+                p.carts[1].group = g;
+                p.carts[1].then = "c1".into();
+                p.put(
+                    pages::Cart {
+                        slot: 5,
+                        sound: "s3".into(),
+                        key: "A".into(),
+                        start_ms: 120,
+                        ..pages::Cart::default()
+                    },
+                    || "c3".into(),
+                )?;
+                p.locked = true;
+                Ok(())
+            })
+            .unwrap();
+        let get = |u: &str| req(&format!("GET {u}"), "sound.edit", None, "");
+        let r = router(&app)
+            .oneshot(get("/api/ui/pages/page-1/export"))
+            .await
+            .unwrap();
+        let said: usize = r.headers()["content-length"]
+            .to_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        let file = axum::body::to_bytes(r.into_body(), 1 << 30).await.unwrap();
+        assert_eq!(file.len(), said);
+        let send = |app: &Arc<App>, b: Vec<u8>, q: &str| {
+            let mut r = req(
+                &format!("POST /api/ui/pages/import{q}"),
+                "sound.edit",
+                None,
+                "",
+            );
+            *r.body_mut() = Body::from(b);
+            router(app).oneshot(r)
+        };
+        let page = |b: &[u8]| serde_json::from_slice::<pages::Page>(b).unwrap();
+        // Ici : les sons y sont déjà, le groupe aussi.
+        let r = send(&app, file.to_vec(), "").await.unwrap();
+        let p = page(&axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap());
+        assert_eq!((app.lib.list().len(), app.pages.groups().len()), (3, 1));
+        assert!(p.id != "page-1" && !p.locked && p.carts.len() == 3);
+        assert_eq!(p.carts[0].sound, "s1");
+        assert_eq!(p.carts[1].then, p.carts[0].id);
+        assert!(p.carts[0].id != "c1");
+        // Sur un autre serveur : tout arrive.
+        let (other, dir2) = self::app("bundle2");
+        for s in ["s1", "s2"] {
+            other.lib.delete(s).unwrap();
+        }
+        let r = send(&other, file.to_vec(), "?name=Soir").await.unwrap();
+        let p = page(&axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap());
+        assert_eq!((p.name.as_str(), p.id.as_str()), ("Soir", "soir"));
+        assert_eq!(other.pages.groups()[0].name, "Beds");
+        assert_eq!(p.carts[1].group, other.pages.groups()[0].id);
+        assert_eq!((p.carts[2].start_ms, p.carts[2].key.as_str()), (120, "A"));
+        let s = other.lib.get(&p.carts[2].sound).unwrap();
+        assert_eq!((s.name.as_str(), s.dur_ms), ("Tone", 1000));
+        let bytes = |a: &App, id: &str| std::fs::read(a.lib.path(&a.lib.get(id).unwrap())).unwrap();
+        assert!(bytes(&other, &s.id) == bytes(&app, "s3"));
+        // Coupé, abîmé ou autre chose : refusé, rien ne reste.
+        let before = other.pages.list().len();
+        let mut bad = file.to_vec();
+        let n = bad.len();
+        bad.truncate(n - 200_000);
+        for b in [bad, b"hello".to_vec(), Vec::new(), vec![0; 4096]] {
+            assert_eq!(send(&other, b, "").await.unwrap().status().as_u16(), 400);
+        }
+        assert_eq!(other.pages.list().len(), before);
+        assert_eq!(std::fs::read_dir(&other.lib.dir).unwrap().count(), 3);
+        // Sans le droit : ni l'un ni l'autre.
+        let r = req("GET /api/ui/pages/page-1/export", "sound.play", None, "");
+        assert_eq!(status(&app, r).await, 403);
+        let r = req("POST /api/ui/pages/import", "sound.play", None, "");
+        assert_eq!(status(&app, r).await, 403);
+        // La loupe.
+        let d = app.lib.detail("s3", 0, 1000).unwrap();
+        assert!(d.len() == 480 && d.iter().all(|v| (120..=128).contains(v)));
+        assert!(app.lib.detail("s3", 500, 501).unwrap().len() == 48);
+        assert!(app.lib.detail("s3", 1000, 2000).is_err());
+        std::fs::remove_dir_all(dir).ok();
+        std::fs::remove_dir_all(dir2).ok();
     }
 
     #[tokio::test]

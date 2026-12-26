@@ -45,7 +45,7 @@ impl Core {
         }
     }
 
-    fn get(&self, path: &str) -> Result<Value, String> {
+    pub fn get(&self, path: &str) -> Result<Value, String> {
         let url = format!("{}{path}", self.base);
         let mut res = self
             .agent
@@ -58,7 +58,7 @@ impl Core {
             .map_err(|e| format!("Core {path}: {e}"))
     }
 
-    fn post(&self, path: &str, body: &Value) -> Result<Value, String> {
+    pub fn post(&self, path: &str, body: &Value) -> Result<Value, String> {
         let url = format!("{}{path}", self.base);
         let mut res = self
             .agent
@@ -67,6 +67,24 @@ impl Core {
             .send_json(body)
             .map_err(|e| format!("Core {path}: {e}"))?;
         Ok(res.body_mut().read_json::<Value>().unwrap_or(Value::Null))
+    }
+
+    /// Une attente longue (`secs` au plus).
+    pub fn long_get(&self, path: &str, secs: u64) -> Result<Value, String> {
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(secs)))
+            .build()
+            .into();
+        let mut res = agent
+            .get(&format!("{}{path}", self.base))
+            .header(APP_HEADER, app_id())
+            .call()
+            .map_err(|e| format!("Core {path}: {e}"))?;
+        res.body_mut()
+            .with_config()
+            .limit(64 << 20)
+            .read_json::<Value>()
+            .map_err(|e| format!("Core {path}: {e}"))
     }
 
     /// Ce que le Core règle pour Sound (gardé 10 s) : ses dossiers, leurs limites.

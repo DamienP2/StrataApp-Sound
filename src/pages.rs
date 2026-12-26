@@ -273,6 +273,59 @@ pub fn move_cart(
     Ok(slot)
 }
 
+/// Le nom d'une copie : « Matinale (2) », puis « Matinale (3) ».
+fn copy_name(name: &str, l: &[Page]) -> String {
+    let base = name
+        .strip_suffix(')')
+        .and_then(|n| n.rsplit_once(" ("))
+        .filter(|(b, n)| !b.is_empty() && n.parse::<u32>().is_ok())
+        .map_or(name, |x| x.0);
+    let base: String = base.chars().take(34).collect();
+    (2..)
+        .map(|k| format!("{} ({k})", base.trim_end()))
+        .find(|n| !l.iter().any(|p| &p.name == n))
+        .unwrap_or_default()
+}
+
+/// Copie une page, à côté d'elle, sans son verrou. Ses enchaînements suivent dans la copie.
+pub fn copy_page(l: &mut Vec<Page>, id: &str) -> Result<Page, String> {
+    let k = l.iter().position(|p| p.id == id).ok_or("no such page")?;
+    let mut p = l[k].clone();
+    p.name = copy_name(&p.name, l);
+    let taken: Vec<&str> = l.iter().map(|p| p.id.as_str()).collect();
+    p.id = page_id(&p.name, &taken);
+    p.locked = false;
+    let ids: Vec<(String, String)> = p.carts.iter().map(|c| (c.id.clone(), new_id())).collect();
+    for c in &mut p.carts {
+        for (was, now) in &ids {
+            if c.id == *was {
+                c.id.clone_from(now);
+                break;
+            }
+        }
+        if let Some((_, now)) = ids.iter().find(|x| x.0 == c.then) {
+            c.then.clone_from(now);
+        }
+    }
+    l.insert(k + 1, p.clone());
+    Ok(p)
+}
+
+/// Copie une cartouche dans la première case libre de sa page, avec une touche libre.
+pub fn copy_cart(l: &mut [Page], page: &str, slot: usize) -> Result<Cart, String> {
+    let p = l.iter_mut().find(|p| p.id == page).ok_or("no such page")?;
+    p.editable()?;
+    let mut c = p.cart(slot).ok_or("no such cart")?.clone();
+    c.slot = (0..p.slots())
+        .find(|s| p.cart(*s).is_none())
+        .ok_or("this page is full")?;
+    c.id = new_id();
+    c.key = p.free_key();
+    p.carts.push(c.clone());
+    p.carts.sort_by_key(|x| x.slot);
+    Ok(c)
+}
+
 /// Les groupes au plus.
 const GROUPS: usize = 20;
 
@@ -727,5 +780,42 @@ mod tests {
         assert_eq!(pages.resolve("Journal 20H").unwrap().id, "journal-20h");
         assert!(pages.resolve("3").is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn copies() {
+        let mut a = Page {
+            id: "matinale".into(),
+            name: "Matinale".into(),
+            locked: true,
+            ..Page::default()
+        };
+        a.carts = vec![cart(0, "F1"), cart(2, "F2")];
+        a.carts[0].id = "x".into();
+        a.carts[1].id = "y".into();
+        a.carts[0].then = "y".into();
+        a.carts[1].then = "ailleurs".into();
+        let mut l = vec![a, Page::default()];
+        assert!(copy_cart(&mut l, "matinale", 0).is_err());
+        let b = copy_page(&mut l, "matinale").unwrap();
+        assert_eq!(
+            (b.name.as_str(), l[1].id.as_str()),
+            ("Matinale (2)", "matinale-2")
+        );
+        assert!(!b.locked && b.carts[0].id != "x");
+        assert_eq!(b.carts[0].then, b.carts[1].id);
+        assert_eq!(b.carts[1].then, "ailleurs");
+        assert_eq!(
+            copy_page(&mut l, "matinale-2").unwrap().name,
+            "Matinale (3)"
+        );
+        let c = copy_cart(&mut l, "matinale-2", 2).unwrap();
+        assert_eq!((c.slot, c.key.as_str()), (1, "F3"));
+        for _ in 0..21 {
+            copy_cart(&mut l, "matinale-2", 2).unwrap();
+        }
+        assert!(copy_cart(&mut l, "matinale-2", 2)
+            .unwrap_err()
+            .contains("full"));
     }
 }

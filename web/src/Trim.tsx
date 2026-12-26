@@ -47,7 +47,11 @@ export function Trim({ s, start, end, fadeIn, fadeOut, head, onStart, onEnd, onL
       const r = el.getBoundingClientRect();
       const [a, b] = viewed.current;
       if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) show(a + (e.deltaX / r.width) * (b - a), b - a);
-      else wheel.current(Math.exp(e.deltaY / 400), a + ((e.clientX - r.left) / r.width) * (b - a));
+      else {
+        // Tout près d'un bord : autour de lui (le début ou la fin du son reste en vue).
+        const x = (e.clientX - r.left) / r.width;
+        wheel.current(Math.exp(e.deltaY / 400), a + (x < 0.04 ? 0 : x > 0.96 ? 1 : x) * (b - a));
+      }
     };
     el.addEventListener('wheel', on, { passive: false });
     return () => el.removeEventListener('wheel', on);

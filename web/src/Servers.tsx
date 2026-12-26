@@ -6,7 +6,7 @@ import { Dropdown, Modal } from '@strata/ui';
 import { api, report } from './api';
 import { soundFiles } from './uploads';
 
-export interface Server {
+interface Server {
   id: string;
   name: string;
 }
@@ -17,7 +17,49 @@ interface Entry {
 }
 const mo = (n?: number) => (n ? `${(n / 1e6).toFixed(1).replace('.', ',')} Mo` : '');
 
-export function ServersDialog({ servers, one, onFiles, onTake, onClose }: { servers: Server[]; one?: boolean; onFiles: (f: File[]) => void; onTake: (server: string, dir: string, names: string[]) => void; onClose: () => void }) {
+const ACCEPT = 'audio/*,.wav,.mp3,.aac,.m4a,.flac,.ogg,.opus,.aif,.aiff,.mp2';
+
+/** Importer : la fenêtre des serveurs, ou, si aucun n'est permis, l'explorateur du poste. `ui` se
+ *  met hors de toute autre fenêtre. */
+export function useImporter({ one, onFiles, onTake }: { one?: boolean; onFiles: (f: File[]) => void; onTake: (server: string, dir: string, names: string[]) => void }) {
+  const [servers, setServers] = useState<Server[]>([]);
+  const [open, setOpen] = useState(false);
+  const input = useRef<HTMLInputElement>(null);
+  const ask = () =>
+    api<{ servers: Server[] }>('GET', '/api/ui/files').then(
+      (r) => setServers(r.servers),
+      () => {},
+    );
+  useEffect(() => void ask(), []);
+  return {
+    start: () => {
+      if (servers.length) setOpen(true);
+      else {
+        input.current?.click();
+        void ask();
+      }
+    },
+    ui: (
+      <>
+        <input
+          ref={input}
+          type="file"
+          multiple={!one}
+          hidden
+          accept={ACCEPT}
+          onChange={(e) => {
+            const f = soundFiles(e.target.files);
+            e.target.value = '';
+            if (f.length) onFiles(one ? f.slice(0, 1) : f);
+          }}
+        />
+        {open && <ServersDialog servers={servers} one={one} onFiles={onFiles} onTake={onTake} onClose={() => setOpen(false)} />}
+      </>
+    ),
+  };
+}
+
+function ServersDialog({ servers, one, onFiles, onTake, onClose }: { servers: Server[]; one?: boolean; onFiles: (f: File[]) => void; onTake: (server: string, dir: string, names: string[]) => void; onClose: () => void }) {
   const [server, setServer] = useState(servers[0]?.id ?? '');
   const [dir, setDir] = useState<string[]>([]);
   const [list, setList] = useState<Entry[] | null>(null);
@@ -29,7 +71,7 @@ export function ServersDialog({ servers, one, onFiles, onTake, onClose }: { serv
     let off = false;
     setList(null);
     setOn([]);
-    api<{ entries: Entry[] }>('GET', `/api/ui/files/${server}?dir=${encodeURIComponent(dir.join('/'))}`).then(
+    api<{ entries: Entry[] }>('GET', `/api/ui/files/${encodeURIComponent(server)}?dir=${encodeURIComponent(dir.join('/'))}`).then(
       (r) => !off && setList(r.entries),
       (e) => {
         if (off) return;
@@ -69,7 +111,7 @@ export function ServersDialog({ servers, one, onFiles, onTake, onClose }: { serv
             <Upload size={14} />
             Depuis ce poste
           </button>
-          <input ref={input} type="file" multiple={!one} hidden accept="audio/*,.wav,.mp3,.aac,.m4a,.flac,.ogg,.opus,.aif,.aiff,.mp2" onChange={(e) => local(e.target.files)} />
+          <input ref={input} type="file" multiple={!one} hidden accept={ACCEPT} onChange={(e) => local(e.target.files)} />
           <span className="sp" />
           <button type="button" className="btn" onClick={onClose}>
             Annuler

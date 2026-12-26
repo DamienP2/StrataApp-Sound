@@ -1,10 +1,10 @@
 // La bibliothèque : tous les sons, où ils servent, leur niveau ; on y dépose des fichiers.
-import { useRef, useState } from 'react';
+import { useState } from 'react';
 import { Pencil, Trash2, Upload } from 'lucide-react';
 import { Play } from './icons';
 import { deleteSound, listen, lockedSound, renameSound } from './Nav';
-import { ServersDialog } from './Servers';
-import { sendFiles, soundFiles, useUploads } from './uploads';
+import { useImporter } from './Servers';
+import { sendFiles, takeFiles, useUploads } from './uploads';
 import { mmss, num } from './util';
 import { Wave } from './Wave';
 import type { Page, Sound } from './types';
@@ -14,8 +14,7 @@ export function Library({ sounds, pages, canEdit }: { sounds: Sound[]; pages: Pa
   const [f, setF] = useState<'all' | 'used' | 'free'>('all');
   const [heard, setHeard] = useState<string | null>(null);
   const uploads = useUploads((s) => s.names);
-  const [add, setAdd] = useState(false);
-  const input = useRef<HTMLInputElement>(null);
+  const importer = useImporter({ onFiles: (f) => void sendFiles(f), onTake: (...a) => void takeFiles(...a) });
   const uses = new Map<string, string[]>();
   for (const p of pages) for (const c of p.carts) uses.set(c.sound, [...new Set([...(uses.get(c.sound) ?? []), p.name])]);
   const words = q.toLowerCase().split(/\s+/).filter(Boolean);
@@ -32,14 +31,13 @@ export function Library({ sounds, pages, canEdit }: { sounds: Sound[]; pages: Pa
         <input className="search" type="search" placeholder="Rechercher" value={q} onChange={(e) => setQ(e.target.value)} />
         <span className="sp" />
         {canEdit && (
-          <button type="button" className="btn" onClick={() => setAdd(true)}>
+          <button type="button" className="btn" onClick={importer.start}>
             <Upload size={14} />
             Importer
           </button>
         )}
-        <input ref={input} type="file" multiple hidden accept="audio/*,.wav,.mp3,.aac,.m4a,.flac,.ogg,.opus,.aif,.aiff,.mp2" onChange={(e) => { void sendFiles(soundFiles(e.target.files)); e.target.value = ''; }} />
       </div>
-      {add && <ServersDialog servers={[{ id: 'nas', name: 'NAS Production' }]} onFiles={(f) => void sendFiles(f)} onTake={() => {}} onClose={() => setAdd(false)} />}
+      {importer.ui}
       <div className="tbl">
         <table>
           <thead>

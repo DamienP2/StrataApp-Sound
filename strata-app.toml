@@ -1,6 +1,6 @@
 id = "sound"
 name = "Strata Sound"
-version = "0.4.0"
+version = "0.5.0"
 icon = "audio-lines"
 port = 8106
 access = "/strata/access"
@@ -16,6 +16,10 @@ command = "bin/strata-sound"
 name = "Sorties"
 audio = true
 channels = "/strata/outputs"
+
+# Les serveurs de fichiers du Core où l'on prend des sons.
+[reads]
+name = "Import des sons"
 
 # L'API d'automatisation : sans session, gardée par la clé de Sound (Réglages › Sound › API).
 [relay]

@@ -21,6 +21,7 @@ use tokio::io::AsyncWriteExt;
 
 use crate::{
     blocking,
+    bundle::{self, Export},
     bus::{self, Cmd},
     control,
     mixer::{End, Mode},
@@ -34,12 +35,19 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/api/live", get(live))
         .route("/api/journal", get(journal))
         .route("/api/ui/pages", post(new_page))
+        .route(
+            "/api/ui/pages/import",
+            post(import_page).layer(DefaultBodyLimit::disable()),
+        )
         .route("/api/ui/pages/{id}", put(edit_page).delete(delete_page))
+        .route("/api/ui/pages/{id}/copy", post(copy_page))
+        .route("/api/ui/pages/{id}/export", get(export_page))
         .route("/api/ui/pages/{id}/lock", put(lock_page))
         .route(
             "/api/ui/pages/{id}/carts/{slot}",
             put(put_cart).delete(delete_cart),
         )
+        .route("/api/ui/pages/{id}/carts/{slot}/copy", post(copy_cart))
         .route("/api/ui/pages/{id}/carts/{slot}/end", put(cart_end))
         .route("/api/ui/pages/{id}/carts/{slot}/move", post(move_cart))
         .route("/api/ui/pages/{id}/swap", post(swap))
@@ -52,17 +60,18 @@ pub fn routes() -> Router<Arc<App>> {
         )
         .route("/api/sounds/{id}", put(rename_sound).delete(delete_sound))
         .route("/api/sounds/{id}/audio", get(sound_audio))
+        .route("/api/sounds/{id}/peaks", get(sound_peaks))
         .route("/api/rooms/{room}", put(set_room))
         .route("/api/rooms/{room}/play", post(play))
         .route("/api/rooms/{room}/all", post(all))
         .route("/api/rooms/{room}/decks/{deck}", post(deck))
 }
 
-fn bad(code: StatusCode, m: impl Into<String>) -> (StatusCode, String) {
+pub fn bad(code: StatusCode, m: impl Into<String>) -> (StatusCode, String) {
     (code, m.into())
 }
 
-fn need(s: &App, me: &User, right: &str) -> ApiResult<()> {
+pub fn need(s: &App, me: &User, right: &str) -> ApiResult<()> {
     if s.can(me, right) {
         Ok(())
     } else {
@@ -292,6 +301,111 @@ async fn delete_page(
     Ok(StatusCode::NO_CONTENT)
 }
 
+async fn copy_page(
+    State(s): State<Arc<App>>,
+    UrlPath(id): UrlPath<String>,
+    me: User,
+) -> ApiResult<Json<Page>> {
+    need(&s, &me, "sound.edit")?;
+    let p = s
+        .pages
+        .update_by(&me.key(), |l| pages::copy_page(l, &id))
+        .map_err(err)?;
+    s.touch();
+    Ok(Json(p))
+}
+
+async fn copy_cart(
+    State(s): State<Arc<App>>,
+    UrlPath((id, slot)): UrlPath<(String, usize)>,
+    me: User,
+) -> ApiResult<Json<Cart>> {
+    need(&s, &me, "sound.edit")?;
+    let c = s
+        .pages
+        .update_by(&me.key(), |l| pages::copy_cart(l, &id, slot))
+        .map_err(err)?;
+    s.touch();
+    Ok(Json(c))
+}
+
+/// Une page et ses sons, en un fichier (`bundle`), écrit pendant qu'il part.
+async fn export_page(
+    State(s): State<Arc<App>>,
+    UrlPath(id): UrlPath<String>,
+    me: User,
+) -> ApiResult<Response> {
+    need(&s, &me, "sound.edit")?;
+    let (x, name) = blocking(move || Export::new(&s, &id)).await?.map_err(err)?;
+    let len = x.len();
+    let (tx, rx) = tokio::sync::mpsc::channel(8);
+    tokio::task::spawn_blocking(move || {
+        let w = std::io::BufWriter::with_capacity(1 << 18, Pipe(tx.clone()));
+        if let Err(e) = x.write(w) {
+            // Coupé avant la fin : le navigateur voit un téléchargement raté.
+            let _ = tx.blocking_send(Err(e));
+        }
+    });
+    let body = futures_util::stream::unfold(rx, |mut rx| async { Some((rx.recv().await?, rx)) });
+    Response::builder()
+        .header("content-type", "application/octet-stream")
+        .header("content-length", len)
+        .header(
+            "content-disposition",
+            format!("attachment; filename=\"{name}\""),
+        )
+        .body(Body::from_stream(body))
+        .map_err(|e| bad(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+}
+
+/// Écrit vers une réponse en cours.
+struct Pipe(tokio::sync::mpsc::Sender<std::io::Result<Vec<u8>>>);
+
+impl std::io::Write for Pipe {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.0
+            .blocking_send(Ok(b.to_vec()))
+            .map_err(|_| std::io::ErrorKind::BrokenPipe)?;
+        Ok(b.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct ImportQuery {
+    name: String,
+    room: String,
+}
+
+/// Une page exportée, ici ou ailleurs : ses sons d'abord, puis elle.
+async fn import_page(
+    State(s): State<Arc<App>>,
+    me: User,
+    Query(q): Query<ImportQuery>,
+    body: Body,
+) -> ApiResult<Json<Page>> {
+    need(&s, &me, "sound.edit")?;
+    page_room(&s, &q.room)?;
+    let tmp = s.lib.temp(&pages::new_id());
+    receive(&tmp, body).await?;
+    let (s2, t2, who) = (s.clone(), tmp.clone(), me.key());
+    let res = blocking(move || {
+        let f = std::fs::File::open(&t2).map_err(|e| e.to_string())?;
+        let f = std::io::BufReader::with_capacity(1 << 18, f);
+        bundle::import(&s2, &who, f, &q.name, &q.room, limit(&s2))
+    })
+    .await;
+    let _ = tokio::fs::remove_file(&tmp).await;
+    s.touch();
+    let p = res?.map_err(err)?;
+    tracing::info!("page {} imported by {}", p.id, me.name);
+    Ok(Json(p))
+}
+
 async fn put_cart(
     State(s): State<Arc<App>>,
     UrlPath((id, slot)): UrlPath<(String, usize)>,
@@ -399,12 +513,7 @@ async fn put_groups(
     Json(l): Json<Vec<crate::mixer::Group>>,
 ) -> ApiResult<Json<Value>> {
     need(&s, &me, "sound.edit")?;
-    let l = s.pages.set_groups(l).map_err(err)?;
-    for b in s.buses() {
-        b.send(Cmd::Groups(l.clone()));
-    }
-    s.touch();
-    Ok(Json(json!(l)))
+    Ok(Json(json!(s.set_groups(l).map_err(err)?)))
 }
 
 /// Annule ce que cette personne a changé en dernier ; rend la page à montrer.
@@ -508,6 +617,43 @@ struct UploadQuery {
     name: String,
 }
 
+/// Le nom d'un fichier, sans son extension.
+pub fn stem(name: &str) -> String {
+    let n = match name.trim().rsplit_once('.') {
+        Some((a, b)) if !a.is_empty() && (1..=5).contains(&b.len()) => a,
+        _ => name.trim(),
+    };
+    if n.is_empty() { "Son" } else { n }.to_string()
+}
+
+/// Garde le corps d'une requête dans un fichier provisoire, effacé si elle est coupée.
+async fn receive(to: &std::path::Path, body: Body) -> ApiResult<()> {
+    let res = async {
+        let e500 = |e: std::io::Error| bad(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+        let mut f = tokio::fs::File::create(to).await.map_err(e500)?;
+        let mut stream = body.into_data_stream();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(|e| bad(StatusCode::BAD_REQUEST, e.to_string()))?;
+            f.write_all(&chunk).await.map_err(e500)?;
+        }
+        f.flush().await.map_err(e500)
+    }
+    .await;
+    if res.is_err() {
+        let _ = tokio::fs::remove_file(to).await;
+    }
+    res
+}
+
+/// La limite que donne le Core au dossier des sons (0 : aucune).
+fn limit(s: &App) -> u64 {
+    s.core
+        .runtime()
+        .ok()
+        .and_then(|v| v["storage"]["sounds"]["limit"].as_u64())
+        .unwrap_or(0)
+}
+
 /// Un fichier son envoyé tel quel (le corps de la requête), transcodé en 48 kHz.
 async fn upload(
     State(s): State<Arc<App>>,
@@ -516,46 +662,27 @@ async fn upload(
     body: Body,
 ) -> ApiResult<Json<Value>> {
     need(&s, &me, "sound.edit")?;
-    let name = match q.name.trim().rsplit_once('.') {
-        Some((a, b)) if !a.is_empty() && (1..=5).contains(&b.len()) => a.to_string(),
-        _ => q.name.trim().to_string(),
-    };
-    let name = if name.is_empty() { "Son".into() } else { name };
     let id = pages::new_id();
-    let tmp = s.lib.dir.join(format!(".up-{id}"));
-    let e500 = |e: std::io::Error| bad(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
-    let mut f = tokio::fs::File::create(&tmp).await.map_err(e500)?;
-    let mut stream = body.into_data_stream();
-    while let Some(chunk) = stream.next().await {
-        let chunk = match chunk {
-            Ok(c) => c,
-            Err(e) => {
-                let _ = tokio::fs::remove_file(&tmp).await;
-                return Err(bad(StatusCode::BAD_REQUEST, e.to_string()));
-            }
-        };
-        if let Err(e) = f.write_all(&chunk).await {
-            let _ = tokio::fs::remove_file(&tmp).await;
-            return Err(e500(e));
-        }
-    }
-    f.flush().await.map_err(e500)?;
-    drop(f);
-    let s2 = s.clone();
-    let t2 = tmp.clone();
-    let res = blocking(move || s2.lib.import(&t2, &id, &name)).await?;
+    let tmp = s.lib.temp(&id);
+    receive(&tmp, body).await?;
+    add_sound(&s, &me, tmp, id, stem(&q.name)).await.map(Json)
+}
+
+/// Fait un son d'un fichier provisoire, effacé ensuite.
+pub async fn add_sound(
+    s: &Arc<App>,
+    me: &User,
+    tmp: std::path::PathBuf,
+    id: String,
+    name: String,
+) -> ApiResult<Value> {
+    let (s2, t2) = (s.clone(), tmp.clone());
+    let res = blocking(move || s2.lib.import(&t2, &id, &name)).await;
     let _ = tokio::fs::remove_file(&tmp).await;
-    let snd = res.map_err(|e| bad(StatusCode::UNSUPPORTED_MEDIA_TYPE, e))?;
-    // La limite que donne le Core au dossier des sons : un son de trop n'est pas gardé.
+    let snd = res?.map_err(|e| bad(StatusCode::UNSUPPORTED_MEDIA_TYPE, e))?;
+    // Un son de trop n'est pas gardé.
     let s2 = s.clone();
-    let limit = blocking(move || {
-        s2.core
-            .runtime()
-            .ok()
-            .and_then(|v| v["storage"]["sounds"]["limit"].as_u64())
-    })
-    .await?
-    .unwrap_or(0);
+    let limit = blocking(move || limit(&s2)).await?;
     let used: u64 = s.lib.list().iter().map(|x| x.size).sum();
     if limit > 0 && used > limit {
         let _ = s.lib.delete(&snd.id);
@@ -566,7 +693,26 @@ async fn upload(
     }
     tracing::info!("{} imported by {}", snd.name, me.name);
     s.touch();
-    Ok(Json(json!(snd)))
+    Ok(json!(snd))
+}
+
+#[derive(Deserialize)]
+struct PeaksQuery {
+    from: u64,
+    to: u64,
+}
+
+/// La forme d'onde d'une partie d'un son.
+async fn sound_peaks(
+    State(s): State<Arc<App>>,
+    UrlPath(id): UrlPath<String>,
+    Query(q): Query<PeaksQuery>,
+    _me: User,
+) -> ApiResult<Json<Value>> {
+    let l = blocking(move || s.lib.detail(&id, q.from, q.to))
+        .await?
+        .map_err(err)?;
+    Ok(Json(json!({ "peaks": l })))
 }
 
 #[derive(Deserialize)]

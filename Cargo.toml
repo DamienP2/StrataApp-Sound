@@ -1,7 +1,7 @@
 [package]
 name = "strata-sound"
 description = "Strata Sound : le cartouchier audio des régies des serveurs Strata."
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
 license = "UNLICENSED"
 rust-version = "1.88"
@@ -20,6 +20,8 @@ rust-embed = { version = "8", features = ["mime-guess"] }
 mime_guess = "2"
 ureq = { version = "3", default-features = false, features = ["json"] }
 libc = "0.2"
+# Une page exportée (un seul fichier).
+tar = { version = "0.4", default-features = false }
 # Les fichiers son servis avec leurs plages (écoute dans une page).
 tower-http = { version = "0.6", features = ["fs"] }
 tower = { version = "0.5", default-features = false, features = ["util"] }

@@ -51,6 +51,14 @@ NDI, flux réseau), régie par régie.
   fondu. **Ducking** : le groupe baisse (200 ms) pendant qu'une cartouche hors du groupe joue, puis
   remonte (800 ms) ; en pause ou en train de s'arrêter, elle ne compte plus. Deux groupes qui ont
   un ducking ne se baissent pas l'un l'autre.
+- **Dupliquer** (clic droit) : une page (à côté d'elle, sans son verrou), une cartouche (dans la
+  première case libre, avec une touche libre).
+- **Exporter / importer une page** : un fichier `.strata-page` (un tar : `page.json`, puis les sons
+  en WAV) avec la page, ses groupes et ses sons. Un son déjà dans la bibliothèque (le même, à
+  l'échantillon près) n'est pas ajouté ; un groupe du même nom est repris.
+- **Importer** : des serveurs de fichiers du Core permis à Sound (*Réglages › Sound › Fichiers*), ou
+  de ce poste ; le son est copié dans la bibliothèque. Sans serveur permis, l'explorateur du poste.
+- **Loupe** : la forme d'onde d'une cartouche se rapproche à la molette, début et fin au centième.
 - **Pages par régie** : une page est à une régie (elle ne se montre et ne se lance que là), ou à
   toutes. En préparation, on voit celles de chaque régie. La page d'une régie qui n'existe plus est
   à toutes.
