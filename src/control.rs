@@ -317,7 +317,7 @@ fn rooms_view(s: &App) -> Vec<Value> {
                 .iter()
                 .map(|d| {
                     json!({
-                        "page": d.page, "slot": d.slot + 1, "cart": d.cart, "name": d.name,
+                        "id": d.id, "page": d.page, "slot": d.slot + 1, "cart": d.cart, "name": d.name,
                         "posMs": d.pos_ms, "durMs": d.dur_ms, "leftMs": d.dur_ms.saturating_sub(d.pos_ms),
                         "loop": d.looping, "paused": d.paused, "fading": d.fading,
                     })
@@ -350,7 +350,10 @@ async fn state(
     h: HeaderMap,
     Query(q): Query<Q>,
 ) -> ApiResult<Json<Value>> {
-    check(&s, &h, &q)?;
+    // Une personne que nomme le Core (un autre plugin, en son nom), ou la clé.
+    if crate::user::User::from_headers(&h).is_none() {
+        check(&s, &h, &q)?;
+    }
     Ok(Json(state_view(&s)))
 }
 
