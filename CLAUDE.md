@@ -27,9 +27,9 @@ Cartouchier audio des régies, plugin du Core (contrat : `StrataCore/docs/APPLIS
 
 ## Postes et antenne
 
-`x-strata-station*` (src/user.rs). Antenne (`need_air`) : droit `sound.play`, poste qui a l'antenne de
+`x-strata-station*` (src/user.rs). Un droit par geste (`src/rights.rs`, la fiche). Antenne (`need_air`) : le droit du geste, poste qui a l'antenne de
 la régie, et la main (`src/hands.rs`, un poste par régie, 409 sinon). Préparer (`need_edit`,
-`need_page`, `need_room`) : droit `sound.edit` et poste qui prépare la régie. Clé API et OSC : soumis
+`need_page`, `need_room`) : le droit du geste et poste qui prépare la régie. Clé API et OSC : soumis
 ni aux postes ni à la main.
 Les chemins de l'API d'automatisation sont `[relay] public` : l'interface ne doit jamais s'en
 servir (le Core n'y passe pas l'identité).

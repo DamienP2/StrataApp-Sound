@@ -116,12 +116,35 @@ export interface Hand {
   name: string;
 }
 
+export type Right =
+  | 'sound.play'
+  | 'sound.stopall'
+  | 'sound.level'
+  | 'sound.carts'
+  | 'sound.pages'
+  | 'sound.pages.delete'
+  | 'sound.lock'
+  | 'sound.groups'
+  | 'sound.lib.import'
+  | 'sound.lib.rename'
+  | 'sound.lib.delete'
+  | 'sound.journal';
+
+/** Ce que la personne peut faire dans la bibliothèque. */
+export interface LibRights {
+  import: boolean;
+  rename: boolean;
+  delete: boolean;
+}
+
 export interface Me {
   user: { id: string; name: string; display: string; admin: boolean; lang: string; theme: string; station?: Station };
-  rights: { play: boolean; edit: boolean };
-  /** Les régies : `mine`, ce poste y a l'antenne ; `prep`, il la prépare ; `air`, `edit` : avec le droit
-   * de la personne. */
-  rooms: { name: string; air: boolean; mine: boolean; prep: boolean; edit: boolean }[];
+  /** Ses droits (`src/rights.rs`). */
+  rights: Right[];
+  /** Son poste prépare une régie au moins. */
+  prep: boolean;
+  /** Les régies : `mine`, ce poste y a l'antenne ; `prep`, il la prépare. */
+  rooms: { name: string; mine: boolean; prep: boolean }[];
   /** Ce poste, pour savoir s'il a la main. */
   hand: string | null;
   server: string;

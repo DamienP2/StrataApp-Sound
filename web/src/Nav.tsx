@@ -12,9 +12,9 @@ import { SLOT_TYPE, SOUND_TYPE, dropFiles, droppable, freeSlots, putSound } from
 import { useImporter } from './Servers';
 import { sendFiles, soundFiles, takeFiles, useUploads } from './uploads';
 import { mmss } from './util';
-import type { Deck, Page, Sound } from './types';
+import type { Deck, LibRights, Page, Right, Sound } from './types';
 
-export function PagesNav({ pages: all, rooms, sounds, current, decks, canEdit, edits, giveTo, onPick }: { pages: Page[]; rooms: string[]; sounds: Map<string, Sound>; current?: string; decks: Deck[]; canEdit: boolean; edits: (p: Page) => boolean; giveTo: string[]; onPick: (id: string) => void }) {
+export function PagesNav({ pages: all, rooms, sounds, current, decks, canNew, canImport, edits, giveTo, onPick }: { pages: Page[]; rooms: string[]; sounds: Map<string, Sound>; current?: string; decks: Deck[]; canNew: boolean; canImport: boolean; edits: (r: Right, p: Page) => boolean; giveTo: string[]; onPick: (id: string) => void }) {
   // Celles de chaque régie, puis celles de toutes.
   const rank = (p: Page) => (rooms.indexOf(p.room ?? '') + rooms.length + 1) % (rooms.length + 1);
   const pages = [...all].sort((a, b) => rank(a) - rank(b));
@@ -45,15 +45,18 @@ export function PagesNav({ pages: all, rooms, sounds, current, decks, canEdit, e
     }
   };
   const menu = (e: MouseEvent, p: Page) => {
-    if (!edits(p)) return;
+    const pages = edits('sound.pages', p);
+    const del = edits('sound.pages.delete', p);
+    if (!pages && !del) return;
     openContextMenu(e, [
       {
         label: 'Régler',
-        disabled: p.locked,
+        disabled: p.locked || !pages,
         onClick: () => setDialog(p),
       },
       {
         label: 'Dupliquer',
+        disabled: !pages,
         onClick: async () => {
           const c = (await call('POST', `/api/ui/pages/${p.id}/copy`)) as Page | undefined;
           if (c) onPick(c.id);
@@ -61,6 +64,7 @@ export function PagesNav({ pages: all, rooms, sounds, current, decks, canEdit, e
       },
       {
         label: 'Exporter',
+        disabled: !pages,
         onClick: () => {
           const a = document.createElement('a');
           a.href = `/api/ui/pages/${p.id}/export`;
@@ -71,7 +75,7 @@ export function PagesNav({ pages: all, rooms, sounds, current, decks, canEdit, e
       {
         label: 'Supprimer',
         danger: true,
-        disabled: p.locked,
+        disabled: p.locked || !del,
         onClick: async () => {
           if (await confirmDialog({ title: `Supprimer « ${p.name} » ?`, confirm: 'Supprimer', danger: true })) void call('DELETE', `/api/ui/pages/${p.id}`);
         },
@@ -90,12 +94,12 @@ export function PagesNav({ pages: all, rooms, sounds, current, decks, canEdit, e
           onClick={() => onPick(p.id)}
           onContextMenu={(e) => menu(e, p)}
           onDragOver={(e) => {
-            if (!edits(p) || p.locked || !droppable(e)) return;
+            if (!edits('sound.carts', p) || p.locked || !droppable(e, canImport)) return;
             e.preventDefault();
             setOver(p.id);
           }}
           onDragLeave={(e) => !e.currentTarget.contains(e.relatedTarget as Node | null) && setOver((o) => (o === p.id ? null : o))}
-          onDrop={(e) => edits(p) && !p.locked && void drop(e, p)}
+          onDrop={(e) => edits('sound.carts', p) && !p.locked && droppable(e, canImport) && void drop(e, p)}
         >
           {decks.some((d) => d.page === p.id) && <span className="pl" />}
           {p.name}
@@ -104,7 +108,7 @@ export function PagesNav({ pages: all, rooms, sounds, current, decks, canEdit, e
         </button>
         </Fragment>
       ))}
-      {canEdit && (
+      {canNew && (
         <button type="button" className="add" title="Nouvelle page" aria-label="Nouvelle page" onClick={() => setDialog('new')}>
           <Plus size={15} />
         </button>
@@ -142,7 +146,7 @@ export async function deleteSound(s: Sound, pages: Page[]) {
   if (await confirmDialog({ title: `Supprimer « ${s.name} » ?`, message, confirm: 'Supprimer', danger: true })) await call('DELETE', `/api/sounds/${s.id}`);
 }
 
-export function LibraryNav({ sounds, pages, canEdit }: { sounds: Sound[]; pages: Page[]; canEdit: boolean }) {
+export function LibraryNav({ sounds, pages, can }: { sounds: Sound[]; pages: Page[]; can: LibRights }) {
   const [q, setQ] = useState('');
   const [over, setOver] = useState(false);
   const [heard, setHeard] = useState<string | null>(null);
@@ -156,16 +160,17 @@ export function LibraryNav({ sounds, pages, canEdit }: { sounds: Sound[]; pages:
     listen(next, () => setHeard(null));
   };
   const menu = (e: MouseEvent, s: Sound) => {
-    if (!canEdit) return;
+    if (!can.rename && !can.delete) return;
     openContextMenu(e, [
       {
         label: 'Renommer',
+        disabled: !can.rename,
         onClick: () => void renameSound(s),
       },
       {
         label: 'Supprimer',
         danger: true,
-        disabled: lockedSound(s, pages),
+        disabled: !can.delete || lockedSound(s, pages),
         onClick: () => void deleteSound(s, pages),
       },
     ]);
@@ -174,7 +179,7 @@ export function LibraryNav({ sounds, pages, canEdit }: { sounds: Sound[]; pages:
     <nav
       className="nav"
       onDragOver={(e) => {
-        if (!canEdit || !e.dataTransfer.types.includes('Files')) return;
+        if (!can.import || !e.dataTransfer.types.includes('Files')) return;
         e.preventDefault();
         setOver(true);
       }}
@@ -210,7 +215,7 @@ export function LibraryNav({ sounds, pages, canEdit }: { sounds: Sound[]; pages:
           <span className="g">{u.name}</span>
         </div>
       ))}
-      {canEdit && (
+      {can.import && (
         <>
           <button type="button" className="ni add" onClick={importer.start}>
             + Importer

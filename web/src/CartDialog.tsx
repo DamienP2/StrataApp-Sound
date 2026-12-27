@@ -16,7 +16,7 @@ const CLICKS: [Click, string][] = [
   ['pause', 'Pause'],
 ];
 
-export function CartDialog({ page, pages, slot, sounds, groups, onClose }: { page: Page; pages: Page[]; slot: number; sounds: Sound[]; groups: Group[]; onClose: () => void }) {
+export function CartDialog({ page, pages, slot, sounds, groups, canImport, onClose }: { page: Page; pages: Page[]; slot: number; sounds: Sound[]; groups: Group[]; canImport: boolean; onClose: () => void }) {
   const was = page.carts.find((c) => c.slot === slot);
   const [c, setC] = useState<Cart>(
     was ?? { id: '', slot, name: '', sound: '', color: Object.keys(COLORS)[slot % 8], key: 'auto', startMs: 0, endMs: null, fadeInMs: 0, fadeOutMs: 0, levelDb: 0, end: 'stop', click: 'stop', then: '' },
@@ -42,7 +42,7 @@ export function CartDialog({ page, pages, slot, sounds, groups, onClose }: { pag
     setMine((m) => [...m, x]);
     set({ sound: x.id, startMs: 0, endMs: null, name: c.name === s?.name ? '' : c.name });
   };
-  const take = (f: File[]) => void (f.length && got(sendFiles(f.slice(0, 1))));
+  const take = (f: File[]) => void (canImport && f.length && got(sendFiles(f.slice(0, 1))));
   const importer = useImporter({ one: true, onFiles: take, onTake: (...a) => void got(takeFiles(...a)) });
   const file = s?.durMs ?? 0;
   const start = Math.min(c.startMs, file);
@@ -133,7 +133,7 @@ export function CartDialog({ page, pages, slot, sounds, groups, onClose }: { pag
     >
       <div
         className="cd"
-        onDragOver={(e) => e.dataTransfer.types.includes('Files') && e.preventDefault()}
+        onDragOver={(e) => canImport && e.dataTransfer.types.includes('Files') && e.preventDefault()}
         onDrop={(e) => {
           if (!e.dataTransfer.types.includes('Files')) return;
           e.preventDefault();
@@ -158,7 +158,7 @@ export function CartDialog({ page, pages, slot, sounds, groups, onClose }: { pag
                 set({ sound: v, startMs: 0, endMs: null, name: c.name === s?.name ? '' : c.name });
               }}
             />
-            <button type="button" className="btn" disabled={busy} onClick={importer.start}>
+            <button type="button" className="btn" disabled={busy || !canImport} onClick={importer.start}>
               Importer
             </button>
             </span>

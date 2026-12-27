@@ -22,8 +22,10 @@ interface Props {
   cued: [string, number][];
   edit: boolean;
   canEdit: boolean;
+  /** Déposer des fichiers : importer des sons. */
+  canImport: boolean;
   /** LOOP / STOP permis (exploiter ou préparer). */
-  canUse: boolean;
+  canEnd: boolean;
   /** Ce poste envoie à l'antenne (sinon : préparation). */
   air: boolean;
   onPlay: (slot: number) => void;
@@ -34,7 +36,7 @@ export const SOUND_TYPE = 'application/x-strata-sound';
 export const SLOT_TYPE = 'application/x-strata-slot';
 const has = (e: DragEvent, t: string) => e.dataTransfer.types.includes(t);
 /** Ce qu'une page accepte : un son, des fichiers, une cartouche. */
-export const droppable = (e: DragEvent) => has(e, SOUND_TYPE) || has(e, 'Files') || has(e, SLOT_TYPE);
+export const droppable = (e: DragEvent, files: boolean) => has(e, SOUND_TYPE) || (files && has(e, 'Files')) || has(e, SLOT_TYPE);
 /** Les cases libres d'une page, à partir de `from`. */
 export function freeSlots(page: Page, from = 0) {
   const [cols, rows] = page.layout.split('x').map(Number);
@@ -54,7 +56,7 @@ export function putSound(page: Page, slot: number, s: Sound, sounds: Map<string,
   return call('PUT', `/api/ui/pages/${page.id}/carts/${slot}`, body);
 }
 
-export function Grid({ page, groups, sounds, decks, cued, edit, canEdit, canUse, air, onPlay, onOpen }: Props) {
+export function Grid({ page, groups, sounds, decks, cued, edit, canEdit, canImport, canEnd, air, onPlay, onOpen }: Props) {
   const [over, setOver] = useState<number | null>(null);
   /** Combien de sons tombent (des fichiers : un par case libre à partir de celle-ci). */
   const [count, setCount] = useState(1);
@@ -65,12 +67,12 @@ export function Grid({ page, groups, sounds, decks, cued, edit, canEdit, canUse,
   const [cols, rows] = page.layout.split('x').map(Number);
   const n = cols * rows;
   const editable = canEdit && !page.locked;
-  const dropOk = (e: DragEvent) => editable && droppable(e);
+  const dropOk = (e: DragEvent) => editable && droppable(e, canImport);
   const drop = async (e: DragEvent, slot: number) => {
     e.preventDefault();
     e.stopPropagation();
     setOver(null);
-    if (!editable) return;
+    if (!dropOk(e)) return;
     const id = e.dataTransfer.getData(SOUND_TYPE);
     const from = e.dataTransfer.getData(SLOT_TYPE);
     if (id) {
@@ -175,7 +177,7 @@ export function Grid({ page, groups, sounds, decks, cued, edit, canEdit, canUse,
               {d?.paused ? <span className="tag">PAUSE</span> : ready ? <span className="tag">PRÊT</span> : null}
               <span className="sp" />
               {c.then && <Next />}
-              <button type="button" className={`pb${loop ? ' on' : ''}`} title="Boucle" aria-label="Boucle" aria-pressed={loop} disabled={!canUse} onClick={(e) => setEnd(e, c, loop ? 'stop' : 'loop')}>
+              <button type="button" className={`pb${loop ? ' on' : ''}`} title="Boucle" aria-label="Boucle" aria-pressed={loop} disabled={!canEnd} onClick={(e) => setEnd(e, c, loop ? 'stop' : 'loop')}>
                 <Repeat size={13} />
               </button>
               <button

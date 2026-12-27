@@ -9,7 +9,7 @@ stations = ["outputs"]   # par poste (Core › Postes)
 prep = ["outputs"]       # préparer et passer à l'antenne : deux droits
 
 [requires]
-core = ">=0.5.213, <1"
+core = ">=0.5.222, <1"
 
 [run]
 command = "bin/strata-sound"
@@ -188,16 +188,77 @@ local = true
 
 [[rights]]
 id = "sound.access"
-group = "Sound"
 name = "Accès"
 default = true
 
 [[rights]]
 id = "sound.play"
-group = "Sound"
-name = "Lancer les cartouches"
+group = "Antenne"
+name = "Lancer et arrêter les cartouches"
 
 [[rights]]
-id = "sound.edit"
-group = "Sound"
-name = "Modifier les pages et la bibliothèque"
+id = "sound.stopall"
+group = "Antenne"
+name = "Tout couper et tout fondre"
+was = ["sound.play"]
+
+[[rights]]
+id = "sound.level"
+group = "Antenne"
+name = "Régler le niveau général et le mode"
+was = ["sound.play"]
+
+[[rights]]
+id = "sound.carts"
+group = "Pages"
+name = "Remplir et modifier les cases"
+was = ["sound.edit"]
+
+[[rights]]
+id = "sound.pages"
+group = "Pages"
+name = "Créer, copier et importer des pages"
+was = ["sound.edit"]
+
+[[rights]]
+id = "sound.pages.delete"
+group = "Pages"
+name = "Supprimer des pages"
+was = ["sound.edit"]
+
+[[rights]]
+id = "sound.lock"
+group = "Pages"
+name = "Verrouiller et déverrouiller une page"
+was = ["sound.play", "sound.edit"]
+
+[[rights]]
+id = "sound.groups"
+group = "Pages"
+name = "Modifier les groupes"
+was = ["sound.edit"]
+
+[[rights]]
+id = "sound.lib.import"
+group = "Bibliothèque"
+name = "Importer des sons"
+was = ["sound.edit"]
+
+[[rights]]
+id = "sound.lib.rename"
+group = "Bibliothèque"
+name = "Renommer des sons"
+was = ["sound.edit"]
+
+[[rights]]
+id = "sound.lib.delete"
+group = "Bibliothèque"
+name = "Supprimer des sons"
+was = ["sound.edit"]
+
+[[rights]]
+id = "sound.journal"
+group = "Bibliothèque"
+name = "Voir le journal de diffusion"
+default = true
+was = ["*"]

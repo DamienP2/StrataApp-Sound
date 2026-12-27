@@ -78,9 +78,9 @@ La régie ouverte est celle du poste, sinon la première où il a l'antenne, sin
 prépare ; ouvrir la page d'une autre de ses régies y passe. Le Core donne, poste par poste
 (*Exploitation › Postes*), deux droits par régie :
 
-- **Antenne** (`X-Strata-Station-Outputs`, avec le droit *Lancer les cartouches*) : lancer, arrêter,
-  fondre, mettre en pause, les faders, le master, la lecture ;
-- **Préparation** (`X-Strata-Station-Prep-Outputs`, avec *Modifier les pages et la bibliothèque*) :
+- **Antenne** (`X-Strata-Station-Outputs`, avec les droits de la rubrique *Antenne*) : lancer, arrêter,
+  fondre, mettre en pause, les faders ; tout couper ; le master et la lecture ;
+- **Préparation** (`X-Strata-Station-Prep-Outputs`, avec ceux des rubriques *Pages* et *Bibliothèque*) :
   les pages de la régie et leurs cartouches. Les pages de toutes les régies, la bibliothèque et les
   groupes : préparer une régie au moins.
 
@@ -127,7 +127,8 @@ Un limiteur garde la sortie sous −1 dBTP quand plusieurs cartouches s'ajoutent
 - *Réglages › Sound › Sorties* : les sorties du son de chaque régie (un canal par régie,
   `/strata/outputs`). Celle qu'une régie avait avant est reprise par le Core.
 - *Réglages › Sound › API* : la clé, les adresses à copier, OSC.
-- *Réglages › Sound › Accès* : les droits.
+- *Réglages › Sound › Droits* (ou *Accès › Groupes*) : un droit par geste, groupe par groupe
+  (`src/rights.rs`). Annuler et rétablir : ce qu'on a changé soi-même.
 - *Réglages › Sound › Stockage* : le dossier des sons.
 
 ## Le plugin dans le Core

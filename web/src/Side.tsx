@@ -22,7 +22,8 @@ export function vuPos(db: number) {
   return 0;
 }
 
-export function Side({ room, air, sounds }: { room?: Room; air: boolean; sounds: Map<string, Sound> }) {
+/** `air` : commander les cartouches ; `all` : tout couper, tout fondre ; `level` : le master, le mode. */
+export function Side({ room, air, all, level, sounds }: { room?: Room; air: boolean; all: boolean; level: boolean; sounds: Map<string, Sound> }) {
   const base = room ? `/api/rooms/${encodeURIComponent(room.room)}` : '';
   const decks = room?.decks ?? [];
   const conf = room?.conf;
@@ -79,7 +80,7 @@ export function Side({ room, air, sounds }: { room?: Room; air: boolean; sounds:
                   ['single', 'Une à la fois'],
                 ] as const
               ).map(([m, label]) => (
-                <button key={m} type="button" className={conf?.mode === m ? 'on' : ''} disabled={!air} onClick={() => void call('PUT', base, { mode: m })}>
+                <button key={m} type="button" className={conf?.mode === m ? 'on' : ''} disabled={!level} onClick={() => void call('PUT', base, { mode: m })}>
                   {label}
                 </button>
               ))}
@@ -119,17 +120,17 @@ export function Side({ room, air, sounds }: { room?: Room; air: boolean; sounds:
               )}
               <div className="master">
                 <span>Master</span>
-                <Fader db={conf?.masterDb ?? 0} disabled={!air} onChange={(db) => void call('PUT', base, { masterDb: db })} />
+                <Fader db={conf?.masterDb ?? 0} disabled={!level} onChange={(db) => void call('PUT', base, { masterDb: db })} />
               </div>
             </div>
           </div>
         </div>
       </div>
       <div className="foot">
-        <button type="button" className="btn" disabled={!air || !decks.length} onClick={() => void call('POST', `${base}/all`, { cmd: 'fade' })}>
+        <button type="button" className="btn" disabled={!all || !decks.length} onClick={() => void call('POST', `${base}/all`, { cmd: 'fade' })}>
           Fondu tout
         </button>
-        <button type="button" className="btn danger" disabled={!air || !decks.length} onClick={() => void call('POST', `${base}/all`, { cmd: 'stop' })}>
+        <button type="button" className="btn danger" disabled={!all || !decks.length} onClick={() => void call('POST', `${base}/all`, { cmd: 'stop' })}>
           Stop tout
         </button>
       </div>

@@ -19,6 +19,7 @@ mod mixer;
 mod osc;
 mod pace;
 mod pages;
+mod rights;
 mod rt;
 mod strata;
 mod user;
@@ -407,17 +408,16 @@ impl App {
                 .is_some_and(|r| r.iter().any(|x| x == right))
     }
 
-    /// Peut-il lancer des cartouches sur cette régie : le droit, depuis un de ses postes.
-    pub fn on_air(&self, u: &User, room: &str) -> bool {
-        self.can(u, "sound.play")
-            && u.station
-                .as_ref()
-                .is_some_and(|st| Self::has_room(st, room))
+    /// Peut-il préparer cette régie (None : l'une au moins) : ce droit, depuis un poste qui la prépare.
+    pub fn edits(&self, u: &User, right: &str, room: Option<&str>) -> bool {
+        self.can(u, right) && u.station.as_ref().is_none_or(|st| st.prepares(room))
     }
 
-    /// Peut-il préparer cette régie (None : l'une au moins) : le droit, depuis un poste qui la prépare.
-    pub fn edits(&self, u: &User, room: Option<&str>) -> bool {
-        self.can(u, "sound.edit") && u.station.as_ref().is_none_or(|st| st.prepares(room))
+    /// Son poste a-t-il l'antenne de cette régie ?
+    pub fn at(&self, u: &User, room: &str) -> bool {
+        u.station
+            .as_ref()
+            .is_some_and(|st| Self::has_room(st, room))
     }
 
     /// Ce poste a-t-il accès à l'antenne de cette régie (Core › Postes ; avec un Core d'avant, y est-il).
@@ -472,8 +472,7 @@ async fn me(State(s): State<Arc<App>>, headers: HeaderMap, me: User) -> Json<Val
         .rooms()
         .into_iter()
         .map(|r| {
-            let mine = me.station.as_ref().is_some_and(|st| App::has_room(st, &r));
-            json!({ "name": r, "air": s.on_air(&me, &r), "mine": mine, "edit": s.edits(&me, Some(&r)),
+            json!({ "name": r, "mine": s.at(&me, &r),
                 "prep": me.station.as_ref().is_none_or(|st| st.prepares(Some(&r))) })
         })
         .collect();
@@ -489,7 +488,9 @@ async fn me(State(s): State<Arc<App>>, headers: HeaderMap, me: User) -> Json<Val
     .flatten();
     Json(json!({
         "user": me,
-        "rights": { "play": s.can(&me, "sound.play"), "edit": s.edits(&me, None) },
+        "rights": rights::ALL.iter().filter(|r| s.can(&me, r)).collect::<Vec<_>>(),
+        // Son poste prépare une régie au moins : les pages de toutes, les groupes, la bibliothèque.
+        "prep": me.station.as_ref().is_none_or(|st| st.prepares(None)),
         "hand": hands::Hand::of(&me).map(|h| h.id),
         "rooms": rooms,
         "version": env!("CARGO_PKG_VERSION"),
@@ -675,6 +676,8 @@ mod tests {
     }
 
     const ROOM: &str = "R%C3%A9gie";
+    /// Tout préparer.
+    const EDIT: &str = "sound.carts,sound.pages,sound.pages.delete,sound.lock,sound.groups,sound.lib.import,sound.lib.rename,sound.lib.delete";
 
     /// Une requête relayée par le Core : un utilisateur, ses droits, son poste (dans `rooms`).
     fn req(how: &str, rights: &str, rooms: Option<&str>, body: &str) -> Request<Body> {
@@ -745,7 +748,7 @@ mod tests {
                 Ok(())
             })
             .unwrap();
-        let get = |u: &str| req(&format!("GET {u}"), "sound.edit", None, "");
+        let get = |u: &str| req(&format!("GET {u}"), EDIT, None, "");
         let r = router(&app)
             .oneshot(get("/api/ui/pages/page-1/export"))
             .await
@@ -758,12 +761,7 @@ mod tests {
         let file = axum::body::to_bytes(r.into_body(), 1 << 30).await.unwrap();
         assert_eq!(file.len(), said);
         let send = |app: &Arc<App>, b: Vec<u8>, q: &str| {
-            let mut r = req(
-                &format!("POST /api/ui/pages/import{q}"),
-                "sound.edit",
-                None,
-                "",
-            );
+            let mut r = req(&format!("POST /api/ui/pages/import{q}"), EDIT, None, "");
             *r.body_mut() = Body::from(b);
             router(app).oneshot(r)
         };
@@ -822,7 +820,7 @@ mod tests {
         app.settings.write().unwrap().rooms = vec![room("A"), room("B")];
         app.sync_buses();
         let both = Some("A,B");
-        let put = |b: &str| req("PUT /api/ui/pages/page-1", "sound.edit", None, b);
+        let put = |b: &str| req("PUT /api/ui/pages/page-1", EDIT, None, b);
         assert_eq!(status(&app, put(r#"{"room":"C"}"#)).await, 404);
         assert_eq!(status(&app, put(r#"{"room":"B"}"#)).await, 200);
         // Elle ne se lance que sur la sienne ; sans régie dite, l'API choisit la bonne.
@@ -835,7 +833,7 @@ mod tests {
         assert_eq!(control::room_for(&app, "", "page-1").unwrap().room, "B");
         assert_eq!(app.pages.steps("u1/"), (1, 0));
         // Annulé par celui qui l'a fait, pas par un autre poste.
-        let undo = |st| req("POST /api/ui/undo", "sound.edit", st, "");
+        let undo = |st| req("POST /api/ui/undo", EDIT, st, "");
         assert_eq!(status(&app, undo(both)).await, 400);
         assert_eq!(status(&app, undo(None)).await, 200);
         assert_eq!(app.pages.get("page-1").unwrap().room, "");
@@ -865,14 +863,14 @@ mod tests {
         // Un poste d'une autre régie, ou sans le droit.
         let other = Some("R%C3%A9gie%20B");
         assert_eq!(status(&app, play("sound.play", other)).await, 403);
-        assert_eq!(status(&app, play("sound.edit", Some(ROOM))).await, 403);
+        assert_eq!(status(&app, play(EDIT, Some(ROOM))).await, 403);
         assert!(app.buses()[0].status().decks.is_empty());
         // Depuis un poste de la régie, avec le droit : à l'antenne.
         assert_eq!(status(&app, play("sound.play", Some(ROOM))).await, 204);
         assert!(wait(&app, on("c2")));
         // Préparer reste permis hors poste : LOOP / STOP (la lecture suit).
         let end = "PUT /api/ui/pages/page-1/carts/1/end";
-        let r = req(end, "sound.edit", None, r#"{"end":"loop"}"#);
+        let r = req(end, EDIT, None, r#"{"end":"loop"}"#);
         assert_eq!(status(&app, r).await, 204);
         let c = app.pages.get("page-1").unwrap().cart(1).unwrap().clone();
         assert_eq!(c.end, mixer::End::Loop);
@@ -959,35 +957,164 @@ mod tests {
     async fn the_lock_keeps_the_carts() {
         let (app, dir) = app("lock");
         let lock = "PUT /api/ui/pages/page-1/lock";
-        let r = req(lock, "sound.play", None, r#"{"locked":true}"#);
+        let r = req(lock, "sound.play", Some(ROOM), r#"{"locked":true}"#);
+        assert_eq!(status(&app, r).await, 403);
+        let r = req(lock, "sound.lock", None, r#"{"locked":true}"#);
         assert_eq!(status(&app, r).await, 204);
         let del = "DELETE /api/ui/pages/page-1/carts/0";
-        assert_eq!(status(&app, req(del, "sound.edit", None, "")).await, 409);
+        assert_eq!(status(&app, req(del, EDIT, None, "")).await, 409);
         let swap = "POST /api/ui/pages/page-1/swap";
-        let r = req(swap, "sound.edit", None, r#"{"a":0,"b":1}"#);
+        let r = req(swap, EDIT, None, r#"{"a":0,"b":1}"#);
         assert_eq!(status(&app, r).await, 409);
         let page = "DELETE /api/ui/pages/page-1";
-        assert_eq!(status(&app, req(page, "sound.edit", None, "")).await, 409);
+        assert_eq!(status(&app, req(page, EDIT, None, "")).await, 409);
         assert_eq!(app.pages.get("page-1").unwrap().carts.len(), 2);
         // Un son qui y sert reste dans la bibliothèque.
         let sound = "DELETE /api/sounds/s1";
-        assert_eq!(status(&app, req(sound, "sound.edit", None, "")).await, 409);
+        assert_eq!(status(&app, req(sound, EDIT, None, "")).await, 409);
         assert!(app.lib.get("s1").is_some());
         // Le lancement reste possible.
         let play = format!("POST /api/rooms/{ROOM}/play");
         let body = r#"{"page":"page-1","slot":1}"#;
         let r = req(&play, "sound.play", Some(ROOM), body);
         assert_eq!(status(&app, r).await, 204);
-        let r = req(lock, "sound.edit", None, r#"{"locked":false}"#);
+        let r = req(lock, EDIT, None, r#"{"locked":false}"#);
         assert_eq!(status(&app, r).await, 204);
-        assert_eq!(status(&app, req(del, "sound.edit", None, "")).await, 204);
+        assert_eq!(status(&app, req(del, EDIT, None, "")).await, 204);
         // Déverrouillée, le son se supprime.
-        assert_eq!(status(&app, req(sound, "sound.edit", None, "")).await, 204);
+        assert_eq!(status(&app, req(sound, EDIT, None, "")).await, 204);
         // Une page neuve : un identifiant lisible.
         let body = r#"{"name":"Journal 20h"}"#;
-        let r = req("POST /api/ui/pages", "sound.edit", None, body);
+        let r = req("POST /api/ui/pages", EDIT, None, body);
         assert_eq!(status(&app, r).await, 200);
         assert!(app.pages.get("journal-20h").is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn each_gesture_has_its_right() {
+        let (app, dir) = app("rights");
+        let page = "/api/ui/pages/page-1";
+        let room = format!("/api/rooms/{ROOM}");
+        // Le geste, son droit, son corps ; la réponse avec le droit importe peu, tant qu'il passe.
+        let all = [
+            (
+                format!("POST {room}/play"),
+                rights::PLAY,
+                r#"{"page":"page-1","slot":1}"#,
+            ),
+            (
+                format!("POST {room}/decks/9"),
+                rights::PLAY,
+                r#"{"cmd":"stop"}"#,
+            ),
+            (
+                format!("PUT {page}/carts/1/end"),
+                rights::PLAY,
+                r#"{"end":"loop"}"#,
+            ),
+            (
+                format!("PUT {page}/carts/1/end"),
+                rights::CARTS,
+                r#"{"end":"loop"}"#,
+            ),
+            (
+                format!("POST {room}/all"),
+                rights::STOPALL,
+                r#"{"cmd":"stop"}"#,
+            ),
+            (format!("PUT {room}"), rights::LEVEL, r#"{"masterDb":-6}"#),
+            (
+                format!("PUT {page}/carts/1"),
+                rights::CARTS,
+                r#"{"sound":"s2"}"#,
+            ),
+            (format!("POST {page}/carts/1/copy"), rights::CARTS, ""),
+            (
+                format!("POST {page}/carts/1/move"),
+                rights::CARTS,
+                r#"{"page":"page-1"}"#,
+            ),
+            (
+                format!("POST {page}/swap"),
+                rights::CARTS,
+                r#"{"a":0,"b":1}"#,
+            ),
+            (format!("DELETE {page}/carts/0"), rights::CARTS, ""),
+            (
+                "POST /api/ui/pages".into(),
+                rights::PAGES,
+                r#"{"name":"Soir"}"#,
+            ),
+            (format!("PUT {page}"), rights::PAGES, r#"{"name":"Nuit"}"#),
+            (format!("POST {page}/copy"), rights::PAGES, ""),
+            (format!("GET {page}/export"), rights::PAGES, ""),
+            ("POST /api/ui/pages/import".into(), rights::PAGES, ""),
+            (
+                format!("PUT {page}/lock"),
+                rights::LOCK,
+                r#"{"locked":false}"#,
+            ),
+            ("DELETE /api/ui/pages/soir".into(), rights::PAGES_DELETE, ""),
+            ("PUT /api/ui/groups".into(), rights::GROUPS, "[]"),
+            ("POST /api/sounds".into(), rights::LIB_IMPORT, ""),
+            (
+                "GET /api/ui/files/x?dir=../x".into(),
+                rights::LIB_IMPORT,
+                "",
+            ),
+            (
+                "POST /api/ui/files/x/import".into(),
+                rights::LIB_IMPORT,
+                r#"{"name":"a.txt"}"#,
+            ),
+            (
+                "PUT /api/sounds/s1".into(),
+                rights::LIB_RENAME,
+                r#"{"name":"Jingle"}"#,
+            ),
+            ("DELETE /api/sounds/s1".into(), rights::LIB_DELETE, ""),
+            ("GET /api/journal".into(), rights::JOURNAL, ""),
+        ];
+        let web = || {
+            Router::new()
+                .merge(api::routes())
+                .merge(files::routes())
+                .with_state(app.clone())
+        };
+        let mut seen = std::collections::BTreeSet::new();
+        for (how, right, body) in &all {
+            seen.insert(*right);
+            // Tous les autres droits ne suffisent pas (LOOP / STOP : à l'antenne ou en préparant).
+            let others: Vec<&str> = rights::ALL
+                .into_iter()
+                .filter(|r| {
+                    r != right
+                        && !(how.ends_with("/end") && [rights::PLAY, rights::CARTS].contains(r))
+                })
+                .collect();
+            let no = web()
+                .oneshot(req(how, &others.join(","), Some(ROOM), body))
+                .await
+                .unwrap();
+            assert_eq!(no.status().as_u16(), 403, "{how} without {right}");
+            let yes = web()
+                .oneshot(req(how, right, Some(ROOM), body))
+                .await
+                .unwrap();
+            assert!(
+                ![401, 403, 405].contains(&yes.status().as_u16()),
+                "{how} with {right}"
+            );
+        }
+        assert_eq!(seen.len(), rights::ALL.len());
+        // Prendre la main : un des droits d'antenne.
+        let hand = format!("POST {room}/hand");
+        assert_eq!(status(&app, req(&hand, EDIT, Some(ROOM), "")).await, 403);
+        assert_eq!(
+            status(&app, req(&hand, rights::LEVEL, Some(ROOM), "")).await,
+            204
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

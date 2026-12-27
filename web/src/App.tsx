@@ -18,7 +18,7 @@ import { Library } from './Library';
 import { ArrowUpRight, Hand, Layers, Redo2, Settings, Undo2 } from 'lucide-react';
 import { Side } from './Side';
 import { keyName } from './util';
-import type { Me, Page } from './types';
+import type { LibRights, Me, Page, Right } from './types';
 
 const LAYOUTS = [
   ['6x4', '6 × 4'],
@@ -96,7 +96,9 @@ function Main({ me }: { me: Me }) {
   useLang();
   const { pages: all, sounds, groups, steps, rooms, hands, connected } = useLive();
   const kept0 = kept('tab');
-  const [tab, setTabState] = useState<'carts' | 'lib' | 'log'>(kept0 === 'lib' || kept0 === 'log' ? kept0 : 'carts');
+  const can = (r: Right) => me.rights.includes(r);
+  const [tab0, setTabState] = useState<'carts' | 'lib' | 'log'>(kept0 === 'lib' || kept0 === 'log' ? kept0 : 'carts');
+  const tab = tab0 === 'log' && !can('sound.journal') ? 'carts' : tab0;
   const [pageId, setPageId] = useState<string | null>(kept('page'));
   const [edit, setEdit] = useState(false);
   const [open, setOpen] = useState<number | null>(null);
@@ -125,14 +127,23 @@ function Main({ me }: { me: Me }) {
   // La main : à un autre poste, il faut la prendre.
   const hand = roomInfo && hands[roomInfo.name];
   const held = !!hand && hand.id !== me.hand;
-  const mayAir = !prep && !!roomInfo?.air && !!room;
-  const air = mayAir && !held;
+  const mayAir = !prep && !!room && (can('sound.play') || can('sound.stopall') || can('sound.level'));
+  const onAir = mayAir && !held;
+  const air = onAir && can('sound.play');
   const byId = useMemo(() => new Map(sounds.map((s) => [s.id, s])), [sounds]);
-  const canEdit = me.rights.edit;
+  const lib: LibRights = { import: me.prep && can('sound.lib.import'), rename: me.prep && can('sound.lib.rename'), delete: me.prep && can('sound.lib.delete') };
   /** Préparer une page : celle d'une régie qu'il prépare, ou de toutes. */
-  const editsPage = (p: Page) => (me.rooms.find((r) => r.name === p.room) ?? me.rights).edit;
-  const canPage = !!page && editsPage(page);
-  const canUse = canPage || (page && names.includes(page.room ?? '') ? !!roomInfo?.air : me.rooms.some((r) => r.air));
+  const edits = (r: Right, p?: Page) => can(r) && !!p && (me.rooms.find((x) => x.name === p.room) ?? me).prep;
+  const canCarts = edits('sound.carts', page);
+  const canPages = edits('sound.pages', page);
+  const canGroups = me.prep && can('sound.groups');
+  const canPage = canCarts || canPages || (canGroups && edits('sound.groups', page));
+  /** Annuler, rétablir : ce qu'il a changé lui-même. */
+  const canUndo = me.prep && (can('sound.carts') || can('sound.pages') || can('sound.pages.delete'));
+  /** Son poste a l'antenne de cette page. */
+  const at = page && names.includes(page.room ?? '') ? !!roomInfo?.mine : me.rooms.some((r) => r.mine);
+  const canEnd = canCarts || (at && can('sound.play'));
+  const canLock = edits('sound.lock', page) || (at && can('sound.lock'));
   const decks = room?.decks ?? [];
 
   // La page choisie de dehors (API, OSC) pour cette régie.
@@ -156,7 +167,7 @@ function Main({ me }: { me: Me }) {
     void call('POST', `/api/rooms/${encodeURIComponent(room.room)}/play`, { page: page.id, slot });
   };
   const openCart = (slot: number) => {
-    if (!canPage) return;
+    if (!page || !canCarts) return;
     if (page.locked) toast('Page verrouillée', 'error');
     else setOpen(slot);
   };
@@ -165,7 +176,7 @@ function Main({ me }: { me: Me }) {
     const r = (await call('POST', `/api/ui/${what}`)) as { page: string } | undefined;
     if (r?.page) pickPage(r.page);
   };
-  const editing = canPage && edit && !page.locked && tab === 'carts';
+  const editing = !!page && canUndo && canPage && edit && !page.locked && tab === 'carts';
 
   // Le clavier : la touche d'une cartouche de la page la lance.
   const live = useRef({ page, play, step, editing, steps });
@@ -197,7 +208,7 @@ function Main({ me }: { me: Me }) {
   // Des fichiers glissés sur la page : un voile, puis la bibliothèque (une cartouche les prend elle-même).
   const [drag, setDrag] = useState(false);
   useEffect(() => {
-    if (!canEdit) return;
+    if (!lib.import) return;
     let depth = 0;
     const files = (e: DragEvent) => !!e.dataTransfer?.types.includes('Files');
     const enter = (e: DragEvent) => files(e) && ++depth && setDrag(true);
@@ -220,7 +231,7 @@ function Main({ me }: { me: Me }) {
       removeEventListener('dragover', over);
       removeEventListener('drop', drop);
     };
-  }, [canEdit]);
+  }, [lib.import]);
   const locked = !!page?.locked;
 
   return (
@@ -260,7 +271,7 @@ function Main({ me }: { me: Me }) {
               ['lib', 'Bibliothèque', <Music key="i" />],
               ['log', 'Journal', <Log key="i" />],
             ] as const
-          ).map(([v, label, icon]) => (
+          ).filter(([v]) => v !== 'log' || can('sound.journal')).map(([v, label, icon]) => (
             <button key={v} type="button" className={tab === v ? 'on' : ''} title={label} aria-label={label} onClick={() => setTab(v)}>
               {icon}
             </button>
@@ -279,27 +290,33 @@ function Main({ me }: { me: Me }) {
         {tab === 'log' ? (
           <Journal me={me} />
         ) : tab === 'lib' ? (
-          <Library sounds={sounds} pages={all} canEdit={canEdit} />
+          <Library sounds={sounds} pages={all} can={lib} />
         ) : (
           <main className="center">
             <div className="bar">
-              <PagesNav pages={pages} rooms={names} sounds={byId} current={page?.id} decks={decks} canEdit={canEdit} edits={editsPage} giveTo={me.rooms.filter((r) => r.edit).map((r) => r.name)} onPick={pickPage} />
+              <PagesNav pages={pages} rooms={names} sounds={byId} current={page?.id} decks={decks} canNew={me.prep && can('sound.pages')} canImport={lib.import} edits={edits} giveTo={me.rooms.filter((r) => r.prep).map((r) => r.name)} onPick={pickPage} />
               <span className="sp" />
               {page && canPage && edit && !locked && (
                 <>
-                  <button type="button" className="btn ghost sq" title="Annuler" aria-label="Annuler" disabled={!steps[0]} onClick={() => void step('undo')}>
-                    <Undo2 size={15} />
-                  </button>
-                  <button type="button" className="btn ghost sq" title="Rétablir" aria-label="Rétablir" disabled={!steps[1]} onClick={() => void step('redo')}>
-                    <Redo2 size={15} />
-                  </button>
-                  <button type="button" className="btn ghost" onClick={() => setGroupsOpen(true)}>
-                    <Layers size={14} />
-                    Groupes
-                  </button>
+                  {canUndo && (
+                    <>
+                      <button type="button" className="btn ghost sq" title="Annuler" aria-label="Annuler" disabled={!steps[0]} onClick={() => void step('undo')}>
+                        <Undo2 size={15} />
+                      </button>
+                      <button type="button" className="btn ghost sq" title="Rétablir" aria-label="Rétablir" disabled={!steps[1]} onClick={() => void step('redo')}>
+                        <Redo2 size={15} />
+                      </button>
+                    </>
+                  )}
+                  {canGroups && (
+                    <button type="button" className="btn ghost" onClick={() => setGroupsOpen(true)}>
+                      <Layers size={14} />
+                      Groupes
+                    </button>
+                  )}
                 </>
               )}
-              {page && canPage && edit && !locked && (
+              {page && canPages && edit && !locked && (
                 <div className="segmented">
                   {LAYOUTS.map(([v, label]) => (
                     <button key={v} type="button" className={page.layout === v ? 'on' : ''} onClick={() => void call('PUT', `/api/ui/pages/${page.id}`, { layout: v })}>
@@ -308,7 +325,7 @@ function Main({ me }: { me: Me }) {
                   ))}
                 </div>
               )}
-              {page && canUse && (
+              {page && canLock && (
                 <button
                   type="button"
                   className={`btn ghost sq${locked ? ' on' : ''}`}
@@ -330,16 +347,16 @@ function Main({ me }: { me: Me }) {
               )}
             </div>
             <div className="work">
-              {edit && canPage && !locked && <LibraryNav sounds={sounds} pages={all} canEdit={canEdit} />}
-              {page && <Grid page={page} groups={groups} sounds={byId} decks={decks} cued={room?.cued ?? []} edit={edit && canPage && !locked} canEdit={canPage} canUse={canUse} air={air} onPlay={play} onOpen={openCart} />}
+              {edit && canCarts && !locked && <LibraryNav sounds={sounds} pages={all} can={lib} />}
+              {page && <Grid page={page} groups={groups} sounds={byId} decks={decks} cued={room?.cued ?? []} edit={edit && canPage && !locked} canEdit={canCarts} canImport={lib.import} canEnd={canEnd} air={air} onPlay={play} onOpen={openCart} />}
             </div>
           </main>
         )}
-        <Side room={room} air={air} sounds={byId} />
+        <Side room={room} air={air} all={onAir && can('sound.stopall')} level={onAir && can('sound.level')} sounds={byId} />
       </div>
       {drag && tab !== 'carts' && <div className="drop-veil">Déposer pour importer</div>}
       {groupsOpen && <GroupsDialog groups={groups} onClose={() => setGroupsOpen(false)} />}
-      {open !== null && page && <CartDialog key={`${page.id}/${open}`} page={page} pages={all.filter((p) => shown(p) || p.carts.some((c) => c.id === page.carts.find((x) => x.slot === open)?.then))} slot={open} sounds={sounds} groups={groups} onClose={() => setOpen(null)} />}
+      {open !== null && page && <CartDialog key={`${page.id}/${open}`} page={page} pages={all.filter((p) => shown(p) || p.carts.some((c) => c.id === page.carts.find((x) => x.slot === open)?.then))} slot={open} sounds={sounds} groups={groups} canImport={lib.import} onClose={() => setOpen(null)} />}
     </div>
   );
 }

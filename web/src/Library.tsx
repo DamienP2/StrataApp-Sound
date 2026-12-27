@@ -7,9 +7,9 @@ import { useImporter } from './Servers';
 import { sendFiles, takeFiles, useUploads } from './uploads';
 import { mmss, num } from './util';
 import { Wave } from './Wave';
-import type { Page, Sound } from './types';
+import type { LibRights, Page, Sound } from './types';
 
-export function Library({ sounds, pages, canEdit }: { sounds: Sound[]; pages: Page[]; canEdit: boolean }) {
+export function Library({ sounds, pages, can }: { sounds: Sound[]; pages: Page[]; can: LibRights }) {
   const [q, setQ] = useState('');
   const [f, setF] = useState<'all' | 'used' | 'free'>('all');
   const [heard, setHeard] = useState<string | null>(null);
@@ -30,7 +30,7 @@ export function Library({ sounds, pages, canEdit }: { sounds: Sound[]; pages: Pa
       <div className="bar">
         <input className="search" type="search" placeholder="Rechercher" value={q} onChange={(e) => setQ(e.target.value)} />
         <span className="sp" />
-        {canEdit && (
+        {can.import && (
           <button type="button" className="btn" onClick={importer.start}>
             <Upload size={14} />
             Importer
@@ -79,15 +79,15 @@ export function Library({ sounds, pages, canEdit }: { sounds: Sound[]; pages: Pa
                 <td>{(uses.get(s.id) ?? []).map((p) => <span key={p} className="by">{p}</span>)}</td>
                 <td className="dim">{new Date(s.created).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' })}</td>
                 <td className="act end">
-                  {canEdit && (
-                    <>
-                      <button type="button" title="Renommer" onClick={() => void renameSound(s)}>
-                        <Pencil size={14} />
-                      </button>
-                      <button type="button" title={lockedSound(s, pages) ? 'Page verrouillée' : 'Supprimer'} disabled={lockedSound(s, pages)} onClick={() => void deleteSound(s, pages)}>
-                        <Trash2 size={14} />
-                      </button>
-                    </>
+                  {can.rename && (
+                    <button type="button" title="Renommer" onClick={() => void renameSound(s)}>
+                      <Pencil size={14} />
+                    </button>
+                  )}
+                  {can.delete && (
+                    <button type="button" title={lockedSound(s, pages) ? 'Page verrouillée' : 'Supprimer'} disabled={lockedSound(s, pages)} onClick={() => void deleteSound(s, pages)}>
+                      <Trash2 size={14} />
+                    </button>
                   )}
                 </td>
               </tr>

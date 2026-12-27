@@ -27,6 +27,7 @@ use crate::{
     control,
     mixer::{End, Mode},
     pages::{self, Cart, Page, LAYOUTS},
+    rights,
     user::User,
     ApiResult, App,
 };
@@ -81,10 +82,19 @@ pub fn need(s: &App, me: &User, right: &str) -> ApiResult<()> {
     }
 }
 
-/// Préparer : le droit, depuis un poste qui prépare cette régie (None : l'une au moins).
-pub fn need_edit(s: &App, me: &User, room: Option<&str>) -> ApiResult<()> {
-    need(s, me, "sound.edit")?;
-    if s.edits(me, room) {
+/// L'un de ces droits.
+fn need_any(s: &App, me: &User, rights: &[&str]) -> ApiResult<()> {
+    if rights.iter().any(|r| s.can(me, r)) {
+        Ok(())
+    } else {
+        need(s, me, rights[0])
+    }
+}
+
+/// Préparer : ce droit, depuis un poste qui prépare cette régie (None : l'une au moins).
+pub fn need_edit(s: &App, me: &User, right: &str, room: Option<&str>) -> ApiResult<()> {
+    need(s, me, right)?;
+    if s.edits(me, right, room) {
         Ok(())
     } else {
         Err(bad(
@@ -95,24 +105,24 @@ pub fn need_edit(s: &App, me: &User, room: Option<&str>) -> ApiResult<()> {
 }
 
 /// Préparer une page : celle d'une régie, ou de toutes.
-fn need_page(s: &App, me: &User, id: &str) -> ApiResult<()> {
+fn need_page(s: &App, me: &User, right: &str, id: &str) -> ApiResult<()> {
     let room = s.pages.get(id).and_then(|p| s.page_room(&p));
-    need_edit(s, me, room.as_deref())
+    need_edit(s, me, right, room.as_deref())
 }
 
 /// La régie où l'on met une page (vide : toutes).
-fn need_room(s: &App, me: &User, room: &str) -> ApiResult<()> {
+fn need_room(s: &App, me: &User, right: &str, room: &str) -> ApiResult<()> {
     page_room(s, room)?;
-    need_edit(s, me, Some(room).filter(|r| !r.is_empty()))
+    need_edit(s, me, right, Some(room).filter(|r| !r.is_empty()))
 }
 
-/// L'antenne d'une régie : le droit, et seulement depuis un de ses postes.
-fn need_station(s: &App, me: &User, room: &str) -> ApiResult<Arc<bus::Bus>> {
+/// L'antenne d'une régie : un de ces droits, et seulement depuis un de ses postes.
+fn need_station(s: &App, me: &User, rights: &[&str], room: &str) -> ApiResult<Arc<bus::Bus>> {
     let b = s
         .bus(room)
         .ok_or_else(|| bad(StatusCode::NOT_FOUND, "no such control room"))?;
-    need(s, me, "sound.play")?;
-    if s.on_air(me, room) {
+    need_any(s, me, rights)?;
+    if s.at(me, room) {
         Ok(b)
     } else if me.station.is_none() {
         Err(bad(
@@ -128,8 +138,8 @@ fn need_station(s: &App, me: &User, room: &str) -> ApiResult<Arc<bus::Bus>> {
 }
 
 /// Une commande d'antenne : la régie est à ce poste (libre, il la prend).
-fn need_air(s: &App, me: &User, room: &str) -> ApiResult<Arc<bus::Bus>> {
-    let b = need_station(s, me, room)?;
+fn need_air(s: &App, me: &User, right: &str, room: &str) -> ApiResult<Arc<bus::Bus>> {
+    let b = need_station(s, me, &[right], room)?;
     s.hands
         .claim(room, Hand::of(me))
         .map_err(|h| bad(StatusCode::CONFLICT, format!("in the hands of {}", h.name)))?;
@@ -142,7 +152,12 @@ async fn take_hand(
     UrlPath(room): UrlPath<String>,
     me: User,
 ) -> ApiResult<StatusCode> {
-    need_station(&s, &me, &room)?;
+    need_station(
+        &s,
+        &me,
+        &[rights::PLAY, rights::STOPALL, rights::LEVEL],
+        &room,
+    )?;
     if let Some(who) = Hand::of(&me) {
         let name = who.name.clone();
         if let Some(old) = s.hands.take(&room, who) {
@@ -277,7 +292,7 @@ async fn new_page(
     Json(b): Json<PageBody>,
 ) -> ApiResult<Json<Page>> {
     let room = b.room.unwrap_or_default();
-    need_room(&s, &me, &room)?;
+    need_room(&s, &me, rights::PAGES, &room)?;
     let name = page_name(b.name.as_deref().unwrap_or(""))?;
     let out = s
         .pages
@@ -303,13 +318,13 @@ async fn edit_page(
     me: User,
     Json(b): Json<PageBody>,
 ) -> ApiResult<Json<Page>> {
-    need_page(&s, &me, &id)?;
+    need_page(&s, &me, rights::PAGES, &id)?;
     let name = b.name.as_deref().map(page_name).transpose()?;
     if b.layout.as_deref().is_some_and(|l| !LAYOUTS.contains(&l)) {
         return Err(bad(StatusCode::BAD_REQUEST, "unknown layout"));
     }
     if let Some(r) = &b.room {
-        need_room(&s, &me, r)?;
+        need_room(&s, &me, rights::PAGES, r)?;
     }
     let p = s
         .pages
@@ -336,7 +351,7 @@ async fn delete_page(
     UrlPath(id): UrlPath<String>,
     me: User,
 ) -> ApiResult<StatusCode> {
-    need_page(&s, &me, &id)?;
+    need_page(&s, &me, rights::PAGES_DELETE, &id)?;
     s.pages
         .update_by(&me.key(), |l| {
             let k = l.iter().position(|p| p.id == id).ok_or("no such page")?;
@@ -361,7 +376,7 @@ async fn copy_page(
     UrlPath(id): UrlPath<String>,
     me: User,
 ) -> ApiResult<Json<Page>> {
-    need_page(&s, &me, &id)?;
+    need_page(&s, &me, rights::PAGES, &id)?;
     let p = s
         .pages
         .update_by(&me.key(), |l| pages::copy_page(l, &id))
@@ -375,7 +390,7 @@ async fn copy_cart(
     UrlPath((id, slot)): UrlPath<(String, usize)>,
     me: User,
 ) -> ApiResult<Json<Cart>> {
-    need_page(&s, &me, &id)?;
+    need_page(&s, &me, rights::CARTS, &id)?;
     let c = s
         .pages
         .update_by(&me.key(), |l| pages::copy_cart(l, &id, slot))
@@ -390,7 +405,7 @@ async fn export_page(
     UrlPath(id): UrlPath<String>,
     me: User,
 ) -> ApiResult<Response> {
-    need_edit(&s, &me, None)?;
+    need_edit(&s, &me, rights::PAGES, None)?;
     let (x, name) = blocking(move || Export::new(&s, &id)).await?.map_err(err)?;
     let len = x.len();
     let (tx, rx) = tokio::sync::mpsc::channel(8);
@@ -443,7 +458,7 @@ async fn import_page(
     Query(q): Query<ImportQuery>,
     body: Body,
 ) -> ApiResult<Json<Page>> {
-    need_room(&s, &me, &q.room)?;
+    need_room(&s, &me, rights::PAGES, &q.room)?;
     let tmp = s.lib.temp(&pages::new_id());
     receive(&tmp, body).await?;
     let (s2, t2, who) = (s.clone(), tmp.clone(), me.key());
@@ -466,7 +481,7 @@ async fn put_cart(
     me: User,
     Json(mut c): Json<Cart>,
 ) -> ApiResult<Json<Cart>> {
-    need_page(&s, &me, &id)?;
+    need_page(&s, &me, rights::CARTS, &id)?;
     c.slot = slot;
     let then = c.then.trim();
     if !then.is_empty() && then != "next" && s.pages.find_cart(then).is_none() {
@@ -500,7 +515,7 @@ async fn delete_cart(
     UrlPath((id, slot)): UrlPath<(String, usize)>,
     me: User,
 ) -> ApiResult<StatusCode> {
-    need_page(&s, &me, &id)?;
+    need_page(&s, &me, rights::CARTS, &id)?;
     s.pages
         .edit_by(&me.key(), &id, |p| {
             p.editable()?;
@@ -524,7 +539,7 @@ async fn swap(
     me: User,
     Json(b): Json<SwapBody>,
 ) -> ApiResult<StatusCode> {
-    need_page(&s, &me, &id)?;
+    need_page(&s, &me, rights::CARTS, &id)?;
     s.pages
         .edit_by(&me.key(), &id, |p| {
             p.editable()?;
@@ -549,8 +564,8 @@ async fn move_cart(
     me: User,
     Json(b): Json<MoveBody>,
 ) -> ApiResult<Json<Value>> {
-    need_page(&s, &me, &id)?;
-    need_page(&s, &me, &b.page)?;
+    need_page(&s, &me, rights::CARTS, &id)?;
+    need_page(&s, &me, rights::CARTS, &b.page)?;
     let slot = s
         .pages
         .update_by(&me.key(), |l| {
@@ -567,7 +582,7 @@ async fn put_groups(
     me: User,
     Json(l): Json<Vec<crate::mixer::Group>>,
 ) -> ApiResult<Json<Value>> {
-    need_edit(&s, &me, None)?;
+    need_edit(&s, &me, rights::GROUPS, None)?;
     Ok(Json(json!(s.set_groups(l).map_err(err)?)))
 }
 
@@ -581,21 +596,27 @@ async fn redo(State(s): State<Arc<App>>, me: User) -> ApiResult<Json<Value>> {
 }
 
 fn step(s: &App, me: &User, back: bool) -> ApiResult<Json<Value>> {
-    need_edit(s, me, None)?;
+    // Il n'annule que ce qu'il a fait lui-même : l'un des droits qui l'ont permis.
+    let mine = [rights::CARTS, rights::PAGES, rights::PAGES_DELETE];
+    need_any(s, me, &mine)?;
+    if !mine.iter().any(|r| s.edits(me, r, None)) {
+        need_edit(s, me, rights::CARTS, None)?;
+    }
     let out = s.pages.undo(&me.key(), back);
     s.touch();
     out.map(|page| Json(json!({ "page": page }))).map_err(err)
 }
 
-/// Exploiter ou préparer une page : poser le verrou antenne, choisir LOOP ou STOP.
-fn need_use(s: &App, me: &User, id: &str) -> ApiResult<()> {
+/// Exploiter une page, avec ce droit : son poste a l'antenne de la régie (sans poste, le droit
+/// suffit).
+fn need_use(s: &App, me: &User, right: &str, id: &str) -> ApiResult<()> {
+    need(s, me, right)?;
     let room = s.pages.get(id).and_then(|p| s.page_room(&p));
-    let plays = match &room {
-        Some(r) => s.on_air(me, r),
-        None => s.rooms().iter().any(|r| s.on_air(me, r)),
+    let at = match &room {
+        Some(r) => s.at(me, r),
+        None => s.rooms().iter().any(|r| s.at(me, r)),
     };
-    // Sans poste (un Core d'avant), le droit suffit, comme avant.
-    if plays || s.edits(me, room.as_deref()) || (me.station.is_none() && s.can(me, "sound.play")) {
+    if at || me.station.is_none() {
         Ok(())
     } else {
         Err(bad(StatusCode::FORBIDDEN, "you are not allowed to do this"))
@@ -614,7 +635,9 @@ async fn lock_page(
     me: User,
     Json(b): Json<LockBody>,
 ) -> ApiResult<StatusCode> {
-    need_use(&s, &me, &id)?;
+    if need_page(&s, &me, rights::LOCK, &id).is_err() {
+        need_use(&s, &me, rights::LOCK, &id)?;
+    }
     s.pages
         .edit(&id, |p| {
             p.locked = b.locked;
@@ -638,7 +661,10 @@ async fn cart_end(
     me: User,
     Json(b): Json<EndBody>,
 ) -> ApiResult<StatusCode> {
-    need_use(&s, &me, &id)?;
+    // En exploitant (le droit de lancer), ou en préparant (celui des cases).
+    if need_page(&s, &me, rights::CARTS, &id).is_err() {
+        need_use(&s, &me, rights::PLAY, &id)?;
+    }
     if b.end == End::Next {
         return Err(bad(StatusCode::BAD_REQUEST, "loop or stop"));
     }
@@ -657,15 +683,16 @@ struct JournalQuery {
 /// Le journal de diffusion (les plus récentes d'abord).
 async fn journal(
     State(s): State<Arc<App>>,
-    _me: User,
+    me: User,
     Query(q): Query<JournalQuery>,
-) -> Json<Value> {
+) -> ApiResult<Json<Value>> {
+    need(&s, &me, rights::JOURNAL)?;
     let l = s.journal.list(
         q.from,
         q.to.unwrap_or(u64::MAX),
         q.limit.unwrap_or(2000).min(20_000),
     );
-    Json(json!({ "entries": l }))
+    Ok(Json(json!({ "entries": l })))
 }
 
 async fn sounds(State(s): State<Arc<App>>, _me: User) -> Json<Value> {
@@ -722,7 +749,7 @@ async fn upload(
     Query(q): Query<UploadQuery>,
     body: Body,
 ) -> ApiResult<Json<Value>> {
-    need_edit(&s, &me, None)?;
+    need_edit(&s, &me, rights::LIB_IMPORT, None)?;
     let id = pages::new_id();
     let tmp = s.lib.temp(&id);
     receive(&tmp, body).await?;
@@ -787,7 +814,7 @@ async fn rename_sound(
     me: User,
     Json(b): Json<RenameBody>,
 ) -> ApiResult<Json<Value>> {
-    need_edit(&s, &me, None)?;
+    need_edit(&s, &me, rights::LIB_RENAME, None)?;
     let snd = s.lib.rename(&id, &b.name).map_err(err)?;
     s.touch();
     Ok(Json(json!(snd)))
@@ -798,7 +825,7 @@ async fn delete_sound(
     UrlPath(id): UrlPath<String>,
     me: User,
 ) -> ApiResult<StatusCode> {
-    need_edit(&s, &me, None)?;
+    need_edit(&s, &me, rights::LIB_DELETE, None)?;
     if s.pages.locks(&id) {
         return Err(bad(
             StatusCode::CONFLICT,
@@ -846,7 +873,7 @@ async fn set_room(
     me: User,
     Json(b): Json<RoomBody>,
 ) -> ApiResult<StatusCode> {
-    need_air(&s, &me, &room)?;
+    need_air(&s, &me, rights::LEVEL, &room)?;
     let mut c = s.conf(&room);
     if let Some(m) = b.mode {
         c.mode = m;
@@ -874,7 +901,7 @@ async fn play(
     me: User,
     Json(b): Json<PlayBody>,
 ) -> ApiResult<StatusCode> {
-    let bus = need_air(&s, &me, &room)?;
+    let bus = need_air(&s, &me, rights::PLAY, &room)?;
     if s.pages.get(&b.page).is_some_and(|p| !s.page_in(&p, &room)) {
         return Err(bad(StatusCode::FORBIDDEN, control::ELSEWHERE));
     }
@@ -897,7 +924,7 @@ async fn all(
     me: User,
     Json(b): Json<AllBody>,
 ) -> ApiResult<StatusCode> {
-    let bus = need_air(&s, &me, &room)?;
+    let bus = need_air(&s, &me, rights::STOPALL, &room)?;
     bus.send(match b.cmd.as_str() {
         "stop" => Cmd::StopAll,
         "fade" => Cmd::FadeAll(b.ms),
@@ -923,7 +950,7 @@ async fn deck(
     me: User,
     Json(b): Json<DeckBody>,
 ) -> ApiResult<StatusCode> {
-    let bus = need_air(&s, &me, &room)?;
+    let bus = need_air(&s, &me, rights::PLAY, &room)?;
     bus.send(match b.cmd.as_str() {
         "stop" => Cmd::Stop(id),
         "fade" => Cmd::Fade(id),
